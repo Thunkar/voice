@@ -1,0 +1,95 @@
+# Voice — agent notes
+
+Serverless pseudonymous social network on Aztec. The `Voice` contract is app +
+FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
+(status + decisions) before large changes.
+
+## Toolchain
+
+- Aztec `5.0.0-rc.2` everywhere: `.aztecrc` (root + packages/contracts — the
+  duplicate is a known aztec-up cwd workaround), all `@aztec/*` npm deps, all
+  Nargo `tag`s. Bump with `npm run update -- --version <v>` (when ported).
+- Node 24, npm workspaces. `lib/aztec-kit` is vendored verbatim (no
+  package.json; wired via relative imports + root tsconfig `include`).
+
+## Commands
+
+- Contracts: `npm run build:contracts` (compile + codegen; artifacts are
+  committed, `target/` is not). Tests: `npm run test:contracts` (TXE).
+- Integration: `npm run test:integration` (in-process network, no sandbox
+  needed). E2E: local network + `npm run deploy` + `npm run test:e2e`
+  (app on port 5179 during e2e; 5173-5175 collide with aztec-kit dev servers).
+
+## Key invariants
+
+- Every user-facing contract function is its own fee entrypoint: it
+  **imperatively** asserts top-of-stack (`maybe_msg_sender().is_none()`,
+  "Sponsored calls must be top of stack") then `set_as_fee_payer();
+  end_setup();` — no `in_revertible_phase()` guard (that was removed in the
+  imperative-phases rework; `end_setup()` itself rejects a call that isn't in
+  the setup phase). Sends use `from: NO_FROM` + `sendMessagesAs` +
+  `additionalScopes` — see `sponsoredOpts` in
+  `packages/app/src/aztec/voice_client.ts`.
+- **TXE cannot host these sponsored entrypoints**: the TXE server pre-enters
+  the revertible phase for every call, so any callee that reaches
+  `end_setup()` fails. Happy paths + multi-step flows live in
+  `test/integration` (real phases/fees); TXE (`npm run test:contracts`) keeps
+  only checks that fire before `end_setup` and non-sponsored fns (admin grant).
+- dB billing is a **single destructive read in the setup phase** (pop +
+  solvency assert + remainder insert, before `end_setup`): a failed private
+  assert aborts proving — the tx never exists, so Voice can't sponsor an
+  unpayable tx, and a tx that fails the *public* guards still pays (revert
+  probing is never free). Don't add a non-destructive "pre-check" read on top;
+  that double-reads the notes. Note deliveries use `.with_sender(user)` so
+  discovery works without a wallet default sender.
+- **Registration is claim-gated where `config.register_grant == 0`** (all
+  non-local deploys): plain `register` asserts the grant, and
+  `register_with_claim` (verifier dispatch + register + claim, atomic) is the
+  only door in. Local keeps the faucet grant.
+- Verifiers implement `verify(user, claim_type, claim_value, secret) ->
+  [claim_type, claim_value, unique_id]` — the **IVerifier** interface crate
+  (`verifiers/iverifier`, fee_juice_interface idiom). `Voice.claim` /
+  `register_with_claim` dispatch via `self.call(IVerifier::at(v).verify(...))`;
+  no compile-time conformance, so a signature change must be mirrored in every
+  verifier (its stub body must stay a plain `[0,0,0]` — `assert(false)` crashes
+  bb VK-gen). Claim nullifier: `poseidon2([claim_type, unique_id])`. Proof
+  blobs arrive via capsules; the capsule LOAD scope must equal the `Capsule`
+  ctor's scope arg (use `user`), or the load silently returns None.
+- `config` is a `DelayedPublicMutable<Config, 0>`: constructor schedules the
+  initial value at delay 0 (live immediately) then raises the delay to
+  `MAX_TX_LIFETIME`. `set_config` (admin, + bounds asserts) schedules changes
+  behind that 1-day delay; entrypoints read `get_current_value()`. No
+  post-deploy path shortens the delay. Sponsored entrypoints that gate on
+  historical public state (`sweep` exact-amount, `register*` name-taken) must
+  do so with the EXACT check before `end_setup` — a loose pre-check lets
+  anyone drain the reserve via sponsored public-phase reverts.
+- L1 state roots for balance/ENS proofs have two anchors: **trustless**
+  (VoiceAnchor.sol posts `blockhash(n)` as an L1→L2 message; anyone relays it
+  into `EthStateVerifier.anchor_root` — consume secret is the public constant
+  1; proofs then carry the header RLP in capsule slot 4) and **attested**
+  (admin-only, for roots of chains the rollup doesn't settle on — that's what
+  makes Sepolia proofs testable on a local net). `packages/l1` builds the
+  Solidity side (`forge`); the extracted artifact is committed.
+- String encoding: 31-byte chunks, right-aligned per field
+  (`packages/contracts/lib/encoding.ts`) — contract, tests, and app must agree.
+- Claim types (single reference: `CLAIM_REGISTRY` in scripts/deploy.ts, also
+  written into the app deployment JSON): 1 country, 2 age18 (both mock,
+  local-only, surfaced as "soon"), 3 Google org, 4 Microsoft org (both reveal
+  the employer *domain*), 6 ETH address, 7 ETH balance, 8 ENS name, 13 ERC-20
+  balance, 14 ERC-721 holder (both one balanceOf storage proof in
+  EthStateVerifier), 15 GitHub SSH key (P-256 signature, self-sovereign like
+  ETH address), 17 supporter (a **pseudoclaim** — not verifier-backed; `topup`
+  accumulates total FJ contributed into the badge). Types 5/9–12 (Apple/GitLab/
+  Discord/Twitch/LinkedIn "account" claims on the `account_jwt` circuit) were
+  **removed**: they revealed no attribute, only weak sybil resistance. Every
+  claim's disclosure is tabulated in PROGRESS.md ("what each claim reveals").
+- A claim worth adding must reveal a *fact* about the person (an attribute or
+  provable holding), not merely "has an account somewhere" — the latter is only
+  weak sybil resistance and was cut. New verifiers without a bb circuit: a claim
+  provable from a plain signature/MPT proof is a **self-sovereign** contract
+  verifier (EthVerifier/EthStateVerifier/SshVerifier): the private `verify` fn
+  inlines the crypto (secp256k1/secp256r1 + keccak/sha256, `std::` natively) and
+  the proof material rides a capsule — no bb circuit, no browser proving. P-256
+  sigs must be low-s normalized (see `scripts/ssh_proof.ts`). A fact provable
+  from an on-chain action needs no verifier at all — it's a **pseudoclaim** the
+  contract mints directly (e.g. `topup` → the supporter badge).

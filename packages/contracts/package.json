@@ -1,0 +1,27 @@
+{
+  "name": "@voice/contracts",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Voice Noir contract (app + FPC + dB ledger) + generated TypeScript artifacts.",
+  "exports": {
+    "./Voice": "./artifacts/Voice.ts",
+    "./MockVerifier": "./artifacts/MockVerifier.ts",
+    "./OrgVerifier": "./artifacts/OrgVerifier.ts",
+    "./EthVerifier": "./artifacts/EthVerifier.ts",
+    "./EthStateVerifier": "./artifacts/EthStateVerifier.ts",
+    "./SshVerifier": "./artifacts/SshVerifier.ts",
+    "./encoding": "./lib/encoding.ts"
+  },
+  "scripts": {
+    "clean": "rm -rf target artifacts codegenCache.json",
+    "compile": "aztec compile",
+    "codegen": "aztec codegen ./target -o artifacts",
+    "build": "npm run compile && npm run codegen",
+    "test": "aztec test"
+  },
+  "dependencies": {
+    "@aztec/aztec.js": "v5.0.0",
+    "@aztec/stdlib": "v5.0.0"
+  }
+}

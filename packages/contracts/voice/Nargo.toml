@@ -1,0 +1,12 @@
+[package]
+name = "voice"
+authors = [""]
+compiler_version = ">=0.25.0"
+type = "contract"
+
+[dependencies]
+aztec = { git = "https://github.com/AztecProtocol/aztec-packages/", tag = "v5.0.0", directory = "noir-projects/aztec-nr/aztec" }
+fee_juice = { git = "https://github.com/AztecProtocol/aztec-packages/", tag = "v5.0.0", directory = "noir-projects/noir-contracts/contracts/protocol_interface/fee_juice_interface" }
+compressed_string = { git = "https://github.com/AztecProtocol/aztec-packages/", tag = "v5.0.0", directory = "noir-projects/aztec-nr/compressed-string" }
+iverifier = { path = "../verifiers/iverifier" }
+eth_state_verifier = { path = "../verifiers/eth_state_verifier" }

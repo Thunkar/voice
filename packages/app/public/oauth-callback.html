@@ -1,0 +1,21 @@
+<!doctype html>
+<html>
+  <head><title>Signing you in…</title></head>
+  <body>
+    <script>
+      // OIDC implicit-flow landing. The app runs cross-origin-isolated
+      // (COOP: same-origin, needed for multithreaded proving), which severs
+      // window.opener across the provider's cross-origin hop — so postMessage
+      // can't reach the opener. localStorage is shared per-origin regardless
+      // of browsing context group: drop the fragment there, keyed by state,
+      // and the app polls for it.
+      const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const state = params.get("state");
+      if (state) {
+        localStorage.setItem("voice:oidc:" + state, window.location.hash);
+      }
+      document.body.textContent = "Signed in — you can close this window.";
+      window.close();
+    </script>
+  </body>
+</html>

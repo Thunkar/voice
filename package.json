@@ -1,0 +1,53 @@
+{
+  "name": "voice",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Voice \u2014 a serverless, pseudonymous social network on Aztec. Pay with currency or pay with your data, explicitly and in zero knowledge.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build:contracts": "npm run build -w @voice/contracts",
+    "build:l1": "cd packages/l1 && forge build && node -e \"const fs=require('fs');const a=JSON.parse(fs.readFileSync('out/VoiceAnchor.sol/VoiceAnchor.json','utf8'));fs.mkdirSync('artifacts',{recursive:true});fs.writeFileSync('artifacts/VoiceAnchor.json',JSON.stringify({abi:a.abi,bytecode:a.bytecode.object},null,1));\"",
+    "dev": "npm run dev -w @voice/app",
+    "build:app": "npm run build -w @voice/app",
+    "build": "npm run build -w @voice/contracts && npm run build -w @voice/app",
+    "test": "npm run test -w @voice/contracts && npm run test:integration",
+    "test:contracts": "npm run test -w @voice/contracts",
+    "test:integration": "vitest run --root test/integration",
+    "test:e2e": "playwright test",
+    "deploy": "node scripts/deploy.ts --network local",
+    "deploy:testnet": "node scripts/deploy.ts --network testnet",
+    "update": "node scripts/update.ts",
+    "oidc-stub": "node scripts/oidc-stub.ts"
+  },
+  "devDependencies": {
+    "@aztec/accounts": "v5.0.0",
+    "@aztec/aztec": "v5.0.0",
+    "@aztec/aztec-node": "v5.0.0",
+    "@aztec/aztec.js": "v5.0.0",
+    "@aztec/constants": "v5.0.0",
+    "@aztec/ethereum": "v5.0.0",
+    "@aztec/foundation": "v5.0.0",
+    "@aztec/noir-contracts.js": "v5.0.0",
+    "@aztec/noir-protocol-circuits-types": "v5.0.0",
+    "@aztec/protocol-contracts": "v5.0.0",
+    "@aztec/pxe": "v5.0.0",
+    "@aztec/simulator": "v5.0.0",
+    "@aztec/stdlib": "v5.0.0",
+    "@aztec/telemetry-client": "v5.0.0",
+    "@aztec/wallets": "v5.0.0",
+    "@aztec/world-state": "v5.0.0",
+    "@noir-lang/noir_js": "^1.0.0-beta.22",
+    "@playwright/test": "^1.61.1",
+    "@types/node": "^22.15.17",
+    "noir-jwt": "^0.4.5",
+    "typescript": "~5.7.3",
+    "viem": "^2.21.0",
+    "vitest": "^3.0.0"
+  }
+}

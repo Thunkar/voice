@@ -1,0 +1,767 @@
+/**
+ * Deploy Voice with the declarative deploy framework (lib/aztec-kit/deploy).
+ *
+ *   npm run deploy            # local   (SponsoredFPC pays the deploy; Voice reserve
+ *                             #          funded by bridging from the local anvil)
+ *   npm run deploy:testnet    # testnet (deployer pays from its own Fee Juice; set
+ *                             #          L1_FUNDER_KEY to a funded Sepolia key)
+ *
+ * Voice is its own FPC: after publishing, the `fundVoice` step bridges Fee Juice
+ * to the contract so it can sponsor user txs. Idempotent — re-running only does
+ * what's missing.
+ *
+ * Env:
+ *   VOICE_ADMIN_SECRET — deployer/admin account secret (generated + echoed if unset)
+ *   VOICE_SECRET       — the contract's key secret (address depends on it; default fixed dev value)
+ *   SALT               — universal salt (default 0) for reproducible addresses
+ *
+ * Run with Node 24 native TS: `node scripts/deploy.ts --network <local|testnet>`.
+ */
+import { writeFileSync, mkdirSync } from "node:fs";
+import { join } from "node:path";
+
+import { Fr } from "@aztec/foundation/curves/bn254";
+import { FeeJuiceContract } from "@aztec/aztec.js/protocol";
+import { getPublicEvents } from "@aztec/aztec.js/events";
+import { EthAddress } from "@aztec/aztec.js/addresses";
+import type { AztecAddress } from "@aztec/aztec.js/addresses";
+import type { EmbeddedWallet } from "@aztec/wallets/embedded";
+
+import { VoiceContract } from "../packages/contracts/artifacts/Voice.ts";
+import { MockVerifierContract } from "../packages/contracts/artifacts/MockVerifier.ts";
+import { OrgVerifierContract } from "../packages/contracts/artifacts/OrgVerifier.ts";
+import { EthVerifierContract } from "../packages/contracts/artifacts/EthVerifier.ts";
+import { EthStateVerifierContract } from "../packages/contracts/artifacts/EthStateVerifier.ts";
+import { SshVerifierContract } from "../packages/contracts/artifacts/SshVerifier.ts";
+import { getOrgCircuitVkHash, jwksKeyHashes } from "./org_proof.ts";
+import { stubKeyHash } from "./oidc_stub_key.ts";
+import { deployVoiceAnchor, anchorBlock } from "./anchor.ts";
+import { runDeployment } from "../lib/aztec-kit/deploy/index.ts";
+import type { Ctx, FeePolicy } from "../lib/aztec-kit/deploy/index.ts";
+import { bridge } from "../lib/aztec-kit/bridging/index.ts";
+import { waitForL1ToL2Message } from "../lib/aztec-kit/bridging/utils.ts";
+import {
+  parseNetwork,
+  NETWORK_URLS,
+  L1_DEFAULTS,
+  resolveL1Funder,
+  bridgeMode,
+  loadOrCreateSecret,
+  getSalt,
+  type NetworkName,
+} from "../lib/aztec-kit/testing/index.ts";
+
+/** Address resolver passed to step callbacks. */
+type Resolve = { account: (alias: string) => AztecAddress };
+
+/**
+ * `Ctx` typed with our concrete contract aliases, so `ctx.instance("voice")` &c.
+ * resolve to the right bound contract. Callbacks built dynamically (via
+ * `Object.fromEntries`) can't infer this from the step literal, so they annotate
+ * it explicitly. (`ContractAlias<Steps>` is `never` — the default `Ctx` rejects
+ * every alias.)
+ */
+type DeployCtx = Ctx<{
+  voice: { kind: "contract"; contract: typeof VoiceContract };
+  orgVerifier: { kind: "contract"; contract: typeof OrgVerifierContract };
+  msOrgVerifier: { kind: "contract"; contract: typeof OrgVerifierContract };
+  ethStateVerifier: { kind: "contract"; contract: typeof EthStateVerifierContract };
+}>;
+
+/**
+ * Economics — see PLAN.md §6. Field names match the Noir Config struct.
+ * `register_grant` is the sybil gate (review H3): a faucet grant on local
+ * networks, **0 everywhere else** — the contract then rejects plain `register`
+ * and `register_with_claim` (claim reward = signup grant) is the only door in.
+ */
+export function voiceConfig(network: NetworkName) {
+  return {
+    post_price: 10n,
+    reply_price: 5n,
+    upvote_price: 2n,
+    author_share_bps: 7500n,
+    register_grant: network === "local" ? 100n : 0n,
+    wei_per_db: 10n ** 15n, // 1 dB per 0.001 FJ on top-up
+  };
+}
+
+const ONE_FEE_JUICE = 10n ** 18n;
+const RESERVE_FUND_AMOUNT = 1000n * ONE_FEE_JUICE;
+/** Fixed dev secret for the contract's keys; override with VOICE_SECRET for real nets. */
+const DEFAULT_VOICE_SECRET = "0x0000000000000000000000000000000000000000000000000000000d3c1be1";
+
+/** L1 key for anchor txs — the local funder, or L1_FUNDER_KEY on real nets. */
+function requireL1Funder(network: NetworkName): `0x${string}` {
+  const key = resolveL1Funder(network);
+  if (!key) throw new Error("L1_FUNDER_KEY must be set to deploy/operate the L1 anchor");
+  return key;
+}
+
+function feePolicy(network: NetworkName): FeePolicy {
+  if (network === "local") return { kind: "sponsored" };
+  return {
+    kind: "fee-juice",
+    threshold: 100n * ONE_FEE_JUICE,
+    fundAmount: 1000n * ONE_FEE_JUICE,
+    l1FunderKey: process.env.L1_FUNDER_KEY as `0x${string}` | undefined,
+    l1RpcUrl: process.env.L1_RPC_URL,
+  };
+}
+
+async function voicePublicFeeJuice(
+  wallet: EmbeddedWallet,
+  voice: AztecAddress,
+  from: AztecAddress,
+): Promise<bigint> {
+  const feeJuice = FeeJuiceContract.at(wallet);
+  const { result } = await feeJuice.methods.balance_of_public(voice).simulate({ from });
+  return BigInt(result.toString());
+}
+
+const ORG_CLAIM_TYPE = 3n;
+const ORG_REWARD = 150n;
+const ETH_CLAIM_TYPE = 6n;
+const ETH_REWARD = 100n;
+const MS_ORG_CLAIM_TYPE = 4n;
+const MS_ORG_REWARD = 150n;
+const BALANCE_CLAIM_TYPE = 7n;
+const BALANCE_REWARD = 200n;
+const ENS_CLAIM_TYPE = 8n;
+const ENS_REWARD = 120n;
+// ERC-20 balance (13) and ERC-721 holder (14): the same balanceOf storage
+// proof, both served by the EthStateVerifier instance.
+const TOKEN_CLAIM_TYPE = 13n;
+const TOKEN_REWARD = 90n;
+const NFT_CLAIM_TYPE = 14n;
+const NFT_REWARD = 110n;
+// SSH-key ownership (15): control of an ecdsa-sha2-nistp256 GitHub SSH key.
+const SSH_CLAIM_TYPE = 15n;
+const SSH_REWARD = 80n;
+
+/**
+ * The single claim-type reference (mirrored in CLAUDE.md). Everything the app
+ * needs to render a claim flow: type, reward, and which pipeline drives it.
+ * `circuit` tells the browser which proof circuit to run for oidc claims.
+ *
+ * OIDC is workplace-only: a Google/Microsoft org token reveals the employer
+ * *domain* (a real, meaningful fact). The generic "you have an account on
+ * platform X" claims (Apple/GitLab/Discord/Twitch/LinkedIn on the account_jwt
+ * circuit) were dropped — they revealed no attribute, only weak sybil
+ * resistance (see PROGRESS.md). Discord *server* membership would be
+ * interesting but isn't in the id_token (needs a zkTLS proof of the guilds
+ * API — parked).
+ */
+export const CLAIM_REGISTRY = [
+  { type: 1n, name: "Country", reward: 75n, kind: "mock", localOnly: true },
+  { type: 2n, name: "18 or older", reward: 50n, kind: "mock", localOnly: true },
+  { type: ORG_CLAIM_TYPE, name: "Workplace (Google)", reward: ORG_REWARD, kind: "oidc", provider: "google", circuit: "org_jwt" },
+  { type: MS_ORG_CLAIM_TYPE, name: "Workplace (Microsoft 365)", reward: MS_ORG_REWARD, kind: "oidc", provider: "microsoft", circuit: "org_jwt_ms" },
+  { type: ETH_CLAIM_TYPE, name: "Ethereum address", reward: ETH_REWARD, kind: "eth-address" },
+  { type: BALANCE_CLAIM_TYPE, name: "ETH balance", reward: BALANCE_REWARD, kind: "eth-balance" },
+  { type: ENS_CLAIM_TYPE, name: "ENS name", reward: ENS_REWARD, kind: "ens" },
+  { type: TOKEN_CLAIM_TYPE, name: "ERC-20 balance", reward: TOKEN_REWARD, kind: "erc20" },
+  { type: NFT_CLAIM_TYPE, name: "NFT holder", reward: NFT_REWARD, kind: "erc721" },
+  { type: SSH_CLAIM_TYPE, name: "GitHub SSH key", reward: SSH_REWARD, kind: "ssh" },
+  // Not verifier-backed: `topup` mints this, accumulating total FJ contributed.
+  { type: 17n, name: "Supporter", reward: 0n, kind: "supporter" },
+] as const;
+
+/** Per-provider OIDC endpoints. On local, the stub plays every role. */
+export function oidcProviders(network: NetworkName) {
+  if (network === "local") {
+    const stub = {
+      authUrl: "http://localhost:8677/authorize",
+      jwksUrl: "http://localhost:8677/jwks",
+      clientId: "voice-dev",
+    };
+    return {
+      google: { ...stub },
+      microsoft: { ...stub },
+    } as Record<string, { authUrl: string; jwksUrl: string; clientId: string }>;
+  }
+  return {
+    google: {
+      authUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+      jwksUrl: "https://www.googleapis.com/oauth2/v3/certs",
+      clientId: process.env.GOOGLE_CLIENT_ID ?? "",
+    },
+    microsoft: {
+      authUrl: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      jwksUrl: "https://login.microsoftonline.com/common/discovery/v2.0/keys",
+      clientId: process.env.MS_CLIENT_ID ?? "",
+    },
+  } as Record<string, { authUrl: string; jwksUrl: string; clientId: string }>;
+}
+
+/** Write the deployment JSON the frontend reads. */
+async function writeAppDeployment(
+  network: NetworkName,
+  nodeUrl: string,
+  ctx: DeployCtx,
+): Promise<void> {
+  const { l1ChainId, rollupVersion } = await ctx.node.getNodeInfo();
+  // The bound L1 anchor, read back from chain (single source of truth).
+  let ethAnchor: string | null = null;
+  try {
+    const { result } = await ctx
+      .instance("ethStateVerifier")
+      .methods.get_portal()
+      .simulate({ from: ctx.account("admin") });
+    ethAnchor = result.toString();
+  } catch {
+    // portal not bound (shouldn't happen after anchorPortal, but stay honest)
+  }
+  const deployment = {
+    network,
+    nodeUrl,
+    chainId: l1ChainId.toString(),
+    rollupVersion: rollupVersion.toString(),
+    /** Universal account/contract salt — the admin dashboard re-derives the
+     * admin account from its secret + this salt. */
+    salt: getSalt().toString(),
+    contractAddress: ctx.contract("voice").toString(),
+    verifiers: {
+      google: ctx.contract("orgVerifier").toString(),
+      microsoft: ctx.contract("msOrgVerifier").toString(),
+      ethAddress: ctx.contract("ethVerifier").toString(),
+      ethState: ctx.contract("ethStateVerifier").toString(),
+      ssh: ctx.contract("sshVerifier").toString(),
+    },
+    /** L1 VoiceAnchor address (trustless state anchor) + an ETH RPC for proofs. */
+    ethAnchor,
+    /** ENS registry the EthStateVerifier is bound to (mock on testnet). The
+     * browser reads it to build ENS proofs. */
+    ensRegistry: process.env.ENS_REGISTRY ?? "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e",
+    // Proof RPC — must be ARCHIVE: `eth_getProof` targets the anchored block,
+    // which always lags `latest` (L1→L2 relay delay), so windowed/non-archive
+    // free endpoints (publicnode, 1rpc, tenderly's ~60-block window) reject it
+    // as an archive request. ethpandaops is a free EF-run Sepolia archive node.
+    ethRpcUrl:
+      network === "local"
+        ? "http://localhost:8545"
+        : (process.env.ETH_RPC_URL ?? "https://rpc.sepolia.ethpandaops.io"),
+    config: Object.fromEntries(
+      Object.entries(voiceConfig(network)).map(([k, v]) => [k, v.toString()]),
+    ),
+    claims: CLAIM_REGISTRY.filter((c) => !("localOnly" in c && c.localOnly) || network === "local").map(
+      (c) => ({
+        type: c.type.toString(),
+        name: c.name,
+        reward: c.reward.toString(),
+        kind: c.kind,
+        ...("provider" in c ? { provider: c.provider } : {}),
+        ...("circuit" in c ? { circuit: c.circuit } : {}),
+      }),
+    ),
+    oidc: oidcProviders(network),
+  };
+  const outPath = join(
+    import.meta.dirname,
+    "..",
+    "packages",
+    "app",
+    "src",
+    "deployments",
+    `${network}.json`,
+  );
+  mkdirSync(join(outPath, ".."), { recursive: true });
+  writeFileSync(outPath, JSON.stringify(deployment, null, 2));
+  console.log(`  wrote           ${outPath}`);
+}
+
+async function main() {
+  const network = parseNetwork();
+  const nodeUrl = NETWORK_URLS[network];
+  // Pin the org verifier to the current org_jwt circuit. Attested signing keys:
+  // the local OIDC stub's key on local networks, Google's live JWKS elsewhere.
+  const orgVkHash = Fr.fromString(await getOrgCircuitVkHash());
+  const msOrgVkHash = Fr.fromString(await getOrgCircuitVkHash("org_jwt_ms"));
+  // Each verifier instance attests ITS provider's live JWKS keys (review §3);
+  // on local the OIDC stub's key plays every provider.
+  const providers = oidcProviders(network);
+  // Every provider's attested key set. On local the stub's single key plays
+  // both; elsewhere each verifier attests its own live JWKS.
+  const stubKey = network === "local" ? await stubKeyHash() : null;
+  const keysFor = async (jwksUrl: string) =>
+    stubKey !== null ? [stubKey] : jwksKeyHashes(jwksUrl);
+  const [googleKeys, msKeys] = await Promise.all([
+    keysFor(providers.google.jwksUrl),
+    keysFor(providers.microsoft.jwksUrl),
+  ]);
+  console.error(
+    `org_jwt vk hash ${orgVkHash.toString()}; attested JWKS keys: ` +
+      `google ${googleKeys.length}, microsoft ${msKeys.length}`,
+  );
+  // The contract's key secret. Fail closed on non-local: the committed dev
+  // default must never be used for a public deploy (its address/keys would be
+  // predictable). Local dev may fall back for convenience.
+  if (process.env.VOICE_SECRET === undefined && network !== "local") {
+    throw new Error("VOICE_SECRET must be set for non-local deploys (no committed-default fallback)");
+  }
+  const voiceSecret =
+    process.env.VOICE_SECRET !== undefined
+      ? Fr.fromString(process.env.VOICE_SECRET)
+      : Fr.fromString(DEFAULT_VOICE_SECRET);
+  const adminSecret =
+    process.env.VOICE_ADMIN_SECRET === undefined && network === "local"
+      ? { secretKey: Fr.fromString("0x0000000000000000000000000000000000000000000000000000000000ad817"), generated: false }
+      : loadOrCreateSecret("VOICE_ADMIN_SECRET");
+  if (adminSecret.generated) {
+    console.log("Generated a deployer secret. Re-export it to reuse this account:");
+    console.log(`  export VOICE_ADMIN_SECRET=${adminSecret.secretKey.toString()}`);
+  }
+
+  await runDeployment({
+    network,
+    nodeUrl,
+    salt: getSalt(),
+    accounts: { admin: { secret: adminSecret.secretKey } },
+    fees: feePolicy(network),
+    steps: {
+      // Voice: the app + FPC + ledger. Published on-chain; carries its own key
+      // secret (harmless today, future-proof for contract-owned notes).
+      voice: {
+        kind: "contract",
+        contract: VoiceContract,
+        deployer: (resolve) => resolve.account("admin"),
+        initializerArgs: (resolve) => [resolve.account("admin"), voiceConfig(network)],
+        secret: voiceSecret,
+        mode: "publish",
+      },
+      // Dev-only mock verifier. CRITICAL: it "verifies" nothing (asserts only
+      // secret!=0), so registering it on a public network would let anyone mint
+      // unbounded unbacked dB and attach arbitrary badges. Gated to `local`.
+      ...(network === "local"
+        ? {
+            mockVerifier: {
+              kind: "contract" as const,
+              contract: MockVerifierContract,
+              deployer: (resolve: Resolve) => resolve.account("admin"),
+              mode: "publish" as const,
+            },
+            // Register the mock verifier for each dev claim type. The types +
+            // rewards come straight from CLAIM_REGISTRY (single source of
+            // truth). Idempotent via the get_verifier read-probe (success =
+            // done, any throw = not done).
+            ...Object.fromEntries(
+              CLAIM_REGISTRY.filter((c) => c.kind === "mock").map((ct) => [
+                `setVerifier_${ct.type}`,
+                {
+                  kind: "action" as const,
+                  from: (resolve: Resolve) => resolve.account("admin"),
+                  dependsOn: ["voice", "mockVerifier"],
+                  done: async (ctx: DeployCtx) => {
+                    try {
+                      await ctx
+                        .instance("voice")
+                        .methods.get_verifier(ct.type)
+                        .simulate({ from: ctx.account("admin") });
+                      return true;
+                    } catch {
+                      return false;
+                    }
+                  },
+                  call: (ctx: DeployCtx) =>
+                    ctx
+                      .instance("voice")
+                      .methods.set_verifier(ct.type, ctx.contract("mockVerifier"), ct.reward),
+                },
+              ]),
+            ),
+          }
+        : {}),
+      // StealthNote-style workplace verifier, pinned to the org_jwt circuit.
+      // This is the first OrgVerifier instance in declaration order, so the
+      // runner routes the one-time OrgVerifier class publication through it and
+      // orders the other six instances after it (see publisherByClass in
+      // deploy/runner.ts). Everything else publishes concurrently — no manual
+      // dependsOn needed between publishes.
+      orgVerifier: {
+        kind: "contract",
+        contract: OrgVerifierContract,
+        deployer: (resolve) => resolve.account("admin"),
+        initializerArgs: (resolve) => [resolve.account("admin"), orgVkHash],
+        mode: "publish",
+      },
+      // Attest Google's current JWKS signing keys (init-once per key).
+      ...Object.fromEntries(
+        googleKeys.map((keyHash, i) => [
+          `googleKey_${i}`,
+          {
+            kind: "action" as const,
+            from: (resolve: { account: (a: string) => AztecAddress }) =>
+              resolve.account("admin"),
+            dependsOn: ["orgVerifier"],
+            done: async (ctx: DeployCtx) => {
+              try {
+                await ctx
+                  .instance("orgVerifier")
+                  .methods.has_signing_key(keyHash)
+                  .simulate({ from: ctx.account("admin") });
+                return true;
+              } catch {
+                return false;
+              }
+            },
+            call: (ctx: DeployCtx) => ctx.instance("orgVerifier").methods.add_signing_key(keyHash),
+          },
+        ]),
+      ),
+      setVerifier_org: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "orgVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(ORG_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(ORG_CLAIM_TYPE, ctx.contract("orgVerifier"), ORG_REWARD),
+      },
+      // Ethereum address-ownership verifier (self-sovereign, no inner circuit).
+      ethVerifier: {
+        kind: "contract",
+        contract: EthVerifierContract,
+        deployer: (resolve) => resolve.account("admin"),
+        mode: "publish",
+      },
+      setVerifier_eth: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "ethVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(ETH_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(ETH_CLAIM_TYPE, ctx.contract("ethVerifier"), ETH_REWARD),
+      },
+      // SSH-key ownership verifier (self-sovereign P-256, no inner circuit).
+      sshVerifier: {
+        kind: "contract",
+        contract: SshVerifierContract,
+        deployer: (resolve) => resolve.account("admin"),
+        salt: new Fr(0x0804n),
+        mode: "publish",
+      },
+      setVerifier_ssh: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "sshVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(SSH_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(SSH_CLAIM_TYPE, ctx.contract("sshVerifier"), SSH_REWARD),
+      },
+      // ETH balance + ENS verifier (MPT proofs vs admin-attested state roots).
+      // ens_registry = mainnet ENS registry address as a Field.
+      ethStateVerifier: {
+        kind: "contract",
+        contract: EthStateVerifierContract,
+        deployer: (resolve) => resolve.account("admin"),
+        initializerArgs: (resolve) => [
+          resolve.account("admin"),
+          // Canonical ENS registry by default; override with ENS_REGISTRY to
+          // point at a controllable mock (real `.eth` names are NameWrapper-owned
+          // so they don't satisfy `records[node].owner == you`). See
+          // scripts/provision_sepolia.ts.
+          Fr.fromString(process.env.ENS_REGISTRY ?? "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e"),
+        ],
+        salt: new Fr(0x0803n),
+        mode: "publish",
+      },
+      setVerifier_balance: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "ethStateVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(BALANCE_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(
+              BALANCE_CLAIM_TYPE,
+              ctx.contract("ethStateVerifier"),
+              BALANCE_REWARD,
+            ),
+      },
+      setVerifier_ens: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "ethStateVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(ENS_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(ENS_CLAIM_TYPE, ctx.contract("ethStateVerifier"), ENS_REWARD),
+      },
+      // ERC-20 balance (13) + ERC-721 holder (14): both served by the same
+      // EthStateVerifier (one balanceOf storage proof, claim type picks the badge).
+      ...Object.fromEntries(
+        [
+          { name: "setVerifier_erc20", type: TOKEN_CLAIM_TYPE, reward: TOKEN_REWARD },
+          { name: "setVerifier_erc721", type: NFT_CLAIM_TYPE, reward: NFT_REWARD },
+        ].map(({ name, type, reward }) => [
+          name,
+          {
+            kind: "action" as const,
+            from: (resolve: { account: (a: string) => AztecAddress }) => resolve.account("admin"),
+            dependsOn: ["voice", "ethStateVerifier"],
+            done: async (ctx: DeployCtx) => {
+              try {
+                await ctx
+                  .instance("voice")
+                  .methods.get_verifier(type)
+                  .simulate({ from: ctx.account("admin") });
+                return true;
+              } catch {
+                return false;
+              }
+            },
+            call: (ctx: DeployCtx) =>
+              ctx.instance("voice").methods.set_verifier(type, ctx.contract("ethStateVerifier"), reward),
+          },
+        ]),
+      ),
+      // Microsoft 365 workplace verifier: same OrgVerifier contract, second
+      // instance pinned to the email_verified-less org_jwt_ms circuit.
+      msOrgVerifier: {
+        kind: "contract",
+        contract: OrgVerifierContract,
+        deployer: (resolve) => resolve.account("admin"),
+        initializerArgs: (resolve) => [resolve.account("admin"), msOrgVkHash],
+        salt: new Fr(0x0801n),
+        mode: "publish",
+      },
+      // Attest Microsoft's JWKS signing keys (init-once per key).
+      ...Object.fromEntries(
+        msKeys.map((keyHash, i) => [
+          `msOrgVerifier_key_${i}`,
+          {
+            kind: "action" as const,
+            from: (resolve: { account: (a: string) => AztecAddress }) =>
+              resolve.account("admin"),
+            dependsOn: ["msOrgVerifier"],
+            done: async (ctx: DeployCtx) => {
+              try {
+                await ctx
+                  .instance("msOrgVerifier")
+                  .methods.has_signing_key(keyHash)
+                  .simulate({ from: ctx.account("admin") });
+                return true;
+              } catch {
+                return false;
+              }
+            },
+            call: (ctx: DeployCtx) => ctx.instance("msOrgVerifier").methods.add_signing_key(keyHash),
+          },
+        ]),
+      ),
+      // Register the Microsoft workplace verifier for its claim type.
+      setVerifier_microsoft: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "msOrgVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(MS_ORG_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(MS_ORG_CLAIM_TYPE, ctx.contract("msOrgVerifier"), MS_ORG_REWARD),
+      },
+      // Trustless L1 state anchor: publish VoiceAnchor on the rollup's L1 and
+      // bind it to the verifier (init-once). The L1 deploy happens inside
+      // `call` (fundVoice's bridge pattern); the returned interaction is the
+      // L2 set_portal.
+      anchorPortal: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "ethStateVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("ethStateVerifier")
+              .methods.get_portal()
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: async (ctx) => {
+          const anchorAddress = await deployVoiceAnchor({
+            node: ctx.node,
+            l1RpcUrl: process.env.L1_RPC_URL ?? L1_DEFAULTS[network].l1RpcUrl,
+            l1ChainId: L1_DEFAULTS[network].l1ChainId,
+            l1PrivateKey: requireL1Funder(network),
+            l2Verifier: ctx.contract("ethStateVerifier"),
+          });
+          console.error(`  VoiceAnchor on L1 at ${anchorAddress}`);
+          return ctx
+            .instance("ethStateVerifier")
+            .methods.set_portal(EthAddress.fromString(anchorAddress));
+        },
+      },
+      // Bootstrap anchor: post + relay one recent blockhash so header-anchored
+      // claims work out of the box. Runs only when the portal was bound this
+      // run; keeping anchors fresh afterwards is permissionless (any keeper or
+      // user can post + relay one).
+      anchorGenesis: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["anchorPortal"],
+        // Anchor when the portal was freshly bound this run, OR whenever no
+        // anchor exists yet — so a re-run after a transient anchor failure (e.g.
+        // a load-balanced RPC serving a stale block to `blockhash`) still
+        // bootstraps one instead of leaving the verifier with no anchored root.
+        done: async (ctx) => {
+          if (await ctx.ran("anchorPortal")) return false;
+          const { events } = await getPublicEvents(
+            ctx.node,
+            EthStateVerifierContract.events.BlockhashAnchored,
+            { contractAddress: ctx.contract("ethStateVerifier") },
+          );
+          return events.length > 0;
+        },
+        call: async (ctx) => {
+          const l1RpcUrl = process.env.L1_RPC_URL ?? L1_DEFAULTS[network].l1RpcUrl;
+          const { result: portal } = await ctx
+            .instance("ethStateVerifier")
+            .methods.get_portal()
+            .simulate({ from: ctx.account("admin") });
+          const res = await fetch(l1RpcUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+          });
+          const latest = BigInt(((await res.json()) as { result: string }).result);
+          const anchored = await anchorBlock({
+            l1RpcUrl,
+            l1ChainId: L1_DEFAULTS[network].l1ChainId,
+            l1PrivateKey: requireL1Funder(network),
+            anchorAddress: portal.toString() as `0x${string}`,
+            // Margin (not just latest-1): load-balanced RPCs answer
+            // `eth_blockNumber` from a node that can be a few blocks ahead of the
+            // one that executes the tx, so `blockhash(latest-1)` there is a
+            // future block → 0 ("blockhash unavailable"). 16 blocks (~3 min on
+            // Sepolia) clears the skew, well inside the 256-block window.
+            blockNumber: latest - 16n,
+          });
+          console.error(
+            `  anchored L1 block ${anchored.blockNumber} (${anchored.blockHash}); waiting for the message...`,
+          );
+          await waitForL1ToL2Message({
+            node: ctx.node,
+            messageHash: anchored.messageHash,
+            mode: bridgeMode(network),
+          });
+          return ctx
+            .instance("ethStateVerifier")
+            .methods.anchor_root(
+              new Fr(anchored.blockNumber),
+              anchored.hashHi,
+              anchored.hashLo,
+              new Fr(anchored.messageIndex),
+            );
+        },
+      },
+      // Fund the sponsorship reserve: bridge FJ from L1 to the Voice contract,
+      // then claim it on L2. Idempotent — skipped once Voice holds Fee Juice.
+      fundVoice: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        // setVerifier_org is only here to push this into the next wave: the
+        // registration actions + this one would batch to 6 calls (5 + fee),
+        // over the protocol's per-tx max.
+        dependsOn: ["voice", "setVerifier_org"],
+        done: async (ctx) =>
+          (await voicePublicFeeJuice(ctx.wallet, ctx.contract("voice"), ctx.account("admin"))) >
+          0n,
+        call: async (ctx) => {
+          const voiceAddress = ctx.contract("voice");
+          console.error(`Bridging ${RESERVE_FUND_AMOUNT} FJ wei to Voice ${voiceAddress.toString()}...`);
+          const { claim } = await bridge({
+            node: ctx.node,
+            recipient: voiceAddress,
+            l1RpcUrl: process.env.L1_RPC_URL ?? L1_DEFAULTS[network].l1RpcUrl,
+            l1ChainId: L1_DEFAULTS[network].l1ChainId,
+            amount: RESERVE_FUND_AMOUNT,
+            l1PrivateKey: resolveL1Funder(network),
+            mode: bridgeMode(network),
+          });
+          return FeeJuiceContract.at(ctx.wallet).methods.claim(
+            voiceAddress,
+            claim.claimAmount,
+            claim.claimSecret,
+            claim.messageLeafIndex,
+          );
+        },
+      },
+    },
+    output: (ctx) => writeAppDeployment(network, nodeUrl, ctx),
+  });
+}
+
+main()
+  .then(() => process.exit(0))
+  .catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });

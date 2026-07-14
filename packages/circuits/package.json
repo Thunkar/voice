@@ -1,0 +1,11 @@
+{
+  "name": "@voice/circuits",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Noir circuits (proven off-protocol, verified in-contract).",
+  "exports": {
+    "./org_jwt": "./org_jwt/target/org_jwt.json",
+    "./org_jwt_ms": "./org_jwt_ms/target/org_jwt_ms.json"
+  }
+}
