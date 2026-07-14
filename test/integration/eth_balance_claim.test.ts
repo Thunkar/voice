@@ -415,73 +415,53 @@ describe("Trustless anchored root", () => {
     ).rejects.toThrow(/uninitialized PublicImmutable/i);
   }, 120_000);
 
-  it("reward_anchor: Voice sponsors the relay and pays the anchor bounty", async () => {
+  it("reward_anchor: sponsored relay + bounty, with the per-epoch rate limit", async () => {
     const balOf = async () =>
       BigInt((await voice.methods.get_balance(carol).simulate({ from: carol })).result.toString());
-
-    // Anchor a fresh block via the L1 VoiceAnchor deployed by the first test.
-    await rpc("evm_mine", []);
-    const latest = BigInt((await rpc("eth_blockNumber", [])) as string);
-    const target = latest - 1n;
-    const anchored = await anchorBlock({
-      l1RpcUrl: network.l1RpcUrl,
-      l1ChainId: network.l1ChainId,
-      l1PrivateKey: LOCAL_L1_FUNDER_KEY as `0x${string}`,
-      anchorAddress,
-      blockNumber: target,
-    });
-    await waitForAnchorMessage(anchored.messageHash);
-
-    const before = await balOf();
-    // Sponsored (from: NO_FROM): Voice pays for the relay AND mints the 50 dB
-    // bounty to carol — a fresh user with no fee juice can still anchor.
-    await voice.methods
-      .reward_anchor(
-        carol,
-        new Fr(anchored.blockNumber),
-        anchored.hashHi,
-        anchored.hashLo,
-        new Fr(anchored.messageIndex),
-      )
-      .send({
-        from: NO_FROM,
-        sendMessagesAs: carol,
-        additionalScopes: [carol, voice.address, verifier.address],
+    const rewardOpts = {
+      from: NO_FROM as typeof NO_FROM,
+      sendMessagesAs: carol,
+      additionalScopes: [carol, voice.address, verifier.address],
+    };
+    const freshAnchor = async (blockNumber: bigint) => {
+      const a = await anchorBlock({
+        l1RpcUrl: network.l1RpcUrl,
+        l1ChainId: network.l1ChainId,
+        l1PrivateKey: LOCAL_L1_FUNDER_KEY as `0x${string}`,
+        anchorAddress,
+        blockNumber,
       });
+      await waitForAnchorMessage(a.messageHash);
+      return a;
+    };
 
-    // The bounty landed…
+    await rpc("evm_mine", []);
+    const target = BigInt((await rpc("eth_blockNumber", [])) as string) - 1n;
+    const a1 = await freshAnchor(target);
+
+    // Relay with slot 0: Voice sponsors it, carol gets the 50 dB bounty…
+    const before = await balOf();
+    await voice.methods
+      .reward_anchor(carol, 0, new Fr(a1.blockNumber), a1.hashHi, a1.hashLo, new Fr(a1.messageIndex))
+      .send(rewardOpts);
     expect(await balOf()).toBe(before + 50n);
     // …and the enqueued anchor_root actually recorded the anchor on the verifier.
     const { result: anchoredNum } = await verifier.methods
-      .get_anchored_block(anchored.hashHi, anchored.hashLo)
+      .get_anchored_block(a1.hashHi, a1.hashLo)
       .simulate({ from: carol });
     expect(BigInt(anchoredNum.toString())).toBe(target);
 
-    // Re-anchor the SAME block via a fresh L1 message: the relay would succeed,
-    // but the per-block bounty nullifier (poseidon2([ANCHOR_BOUNTY_TAG, block]))
-    // rejects the second reward — the bounty can't be farmed.
-    const again = await anchorBlock({
-      l1RpcUrl: network.l1RpcUrl,
-      l1ChainId: network.l1ChainId,
-      l1PrivateKey: LOCAL_L1_FUNDER_KEY as `0x${string}`,
-      anchorAddress,
-      blockNumber: target,
-    });
-    await waitForAnchorMessage(again.messageHash);
+    // Rate limit: reusing slot 0 — even for a fresh, perfectly valid anchor of a
+    // DIFFERENT block — collides on the per-(pseudonym,epoch,slot) nullifier and
+    // is dropped. A pseudonym can farm at most ANCHOR_RATE_LIMIT sponsored
+    // bounties per epoch (slots 0..N-1); the N+1th always reuses a spent slot.
+    await rpc("evm_mine", []);
+    const target2 = BigInt((await rpc("eth_blockNumber", [])) as string) - 1n;
+    const a2 = await freshAnchor(target2);
     await expect(
       voice.methods
-        .reward_anchor(
-          carol,
-          new Fr(again.blockNumber),
-          again.hashHi,
-          again.hashLo,
-          new Fr(again.messageIndex),
-        )
-        .send({
-          from: NO_FROM,
-          sendMessagesAs: carol,
-          additionalScopes: [carol, voice.address, verifier.address],
-        }),
-    ).rejects.toThrow(/nullifier|duplicate|already/i);
+        .reward_anchor(carol, 0, new Fr(a2.blockNumber), a2.hashHi, a2.hashLo, new Fr(a2.messageIndex))
+        .send(rewardOpts),
+    ).rejects.toThrow(/nullifier|duplicate|already|exist/i);
   }, 300_000);
 });

@@ -154,6 +154,21 @@ pub contract Voice {
     global ANCHOR_BOUNTY: u128 = 50;
     /// Domain tag for the per-block anchor-bounty nullifier ("anchor").
     global ANCHOR_BOUNTY_TAG: Field = 0x616e63686f72;
+    /// Per-pseudonym cap on sponsored `reward_anchor` bounties per epoch — an
+    /// anti-farming / dB-inflation guard. A FAILED relay costs Voice nothing (an
+    /// invalid L1->L2 message can't be proven, so the tx is never submitted; a
+    /// block already rewarded or a reused slot is a duplicate nullifier, dropped
+    /// at inclusion), so only SUCCESSFUL fresh anchors are ever paid. The caller
+    /// claims a `slot` (`< ANCHOR_RATE_LIMIT`); its per-(pseudonym,epoch,slot)
+    /// nullifier means each pseudonym can collect at most this many bounties per
+    /// epoch (slots 0..N-1) before every slot collides.
+    global ANCHOR_RATE_LIMIT: u32 = 10;
+    /// Epoch length for the cap (1h). A prover can pick any anchor block within
+    /// MAX_TX_LIFETIME, so the effective cap spans a few epochs, not exactly one
+    /// — still bounded, which is the point.
+    global ANCHOR_EPOCH_SECS: u64 = 3600;
+    /// Domain tag for the per-(pseudonym, epoch, slot) rate-limit nullifier.
+    global ANCHOR_RATE_TAG: Field = 0x616e6368726c;
 
     #[storage]
     struct Storage<Context> {
@@ -613,6 +628,7 @@ pub contract Voice {
     #[allow_phase_change]
     fn reward_anchor(
         user: AztecAddress,
+        rate_slot: u32,
         block_number: Field,
         block_hash_hi: Field,
         block_hash_lo: Field,
@@ -625,11 +641,29 @@ pub contract Voice {
         // The anchor verifier is the EthStateVerifier registered for balance.
         let config = self.storage.verifiers.at(ANCHOR_CLAIM_TYPE).read();
 
-        // The relayer must be a registered pseudonym to receive the bounty.
+        // The relayer must be a registered pseudonym to receive the bounty (an
+        // unregistered caller aborts HERE, in the private phase, before Voice
+        // pays anything).
         let profile_options = NoteGetterOptions::new().set_limit(1);
         let profile_notes = self.storage.profiles.at(user).get_notes(profile_options);
         assert(profile_notes.len() == 1, "No profile registered for user");
         let pseudonym_id = profile_notes.get(0).note.pseudonym_id;
+
+        // Per-pseudonym per-epoch cap (anti-farming). Claim a slot; its
+        // per-(pseudonym,epoch,slot) nullifier means reusing a slot is a
+        // duplicate-nullifier tx, dropped at inclusion. So a pseudonym collects
+        // at most ANCHOR_RATE_LIMIT bounties per epoch. (Failed relays are free
+        // to Voice anyway — invalid messages don't prove, and an
+        // already-rewarded block is a duplicate bounty nullifier, also dropped.)
+        assert(rate_slot < ANCHOR_RATE_LIMIT, "Anchor rate slot out of range");
+        let epoch =
+            self.context.get_anchor_block_header().global_variables.timestamp / ANCHOR_EPOCH_SECS;
+        self.context.push_nullifier_unsafe(poseidon2_hash([
+            ANCHOR_RATE_TAG,
+            pseudonym_id,
+            epoch as Field,
+            rate_slot as Field,
+        ]));
 
         self.context.set_as_fee_payer();
         self.context.end_setup();
