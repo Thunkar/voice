@@ -20,7 +20,9 @@ function stepIndex(job: Job): number {
   if (job.status === "queued") return 0;
   if (job.status === "mining" && !job.phase) return 5;
   const i = STEPS.findIndex((s) => s.key === job.phase);
-  return i >= 0 ? i : job.status === "working" ? 1 : 0;
+  if (i >= 0) return i; // real tx phase (incl. a claim's tx via runWithTxId)
+  if (job.step !== undefined) return job.step; // ephemeral job's pre-tx ceremony
+  return job.status === "working" ? 1 : 0;
 }
 
 const STATUS_TONE: Record<JobStatus, string> = {
@@ -99,7 +101,10 @@ function JobRow({ job }: { job: Job }) {
           <span className={css.stepLabel}>
             {job.status === "done"
               ? "done"
-              : (job.phaseLabel ?? STEPS[idx]?.label ?? job.status)}
+              : // real tx phase wins; else the ephemeral ceremony label
+                job.phase
+                ? (STEPS[idx]?.label ?? job.status)
+                : (job.phaseLabel ?? STEPS[idx]?.label ?? job.status)}
           </span>
         </div>
       ) : (

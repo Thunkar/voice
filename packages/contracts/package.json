@@ -11,7 +11,10 @@
     "./EthVerifier": "./artifacts/EthVerifier.ts",
     "./EthStateVerifier": "./artifacts/EthStateVerifier.ts",
     "./SshVerifier": "./artifacts/SshVerifier.ts",
-    "./encoding": "./lib/encoding.ts"
+    "./SshEd25519Verifier": "./artifacts/SshEd25519Verifier.ts",
+    "./SshRsaVerifier": "./artifacts/SshRsaVerifier.ts",
+    "./encoding": "./lib/encoding.ts",
+    "./ssh": "./lib/ssh.ts"
   },
   "scripts": {
     "clean": "rm -rf target artifacts codegenCache.json",

@@ -1,9 +1,9 @@
 import { useState } from "react";
 
-import type { Deployment, OidcProviderName } from "../aztec/deployment.ts";
+import type { Deployment } from "../aztec/deployment.ts";
 import { isClaimGated } from "../aztec/deployment.ts";
-import type { VerifyPhase } from "../aztec/voice_client.ts";
-import { discoverEthWallets, type Eip1193Provider } from "../aztec/eth_claim.ts";
+import type { ClaimStatus, VerifyPhase } from "../aztec/voice_client.ts";
+import { Claims, type ClaimActions } from "./Claims.tsx";
 import * as css from "./Onboarding.css.ts";
 
 const PHASE_LABEL: Partial<Record<VerifyPhase, string>> = {
@@ -15,33 +15,35 @@ const PHASE_LABEL: Partial<Record<VerifyPhase, string>> = {
   sign: "sign the binding message in your wallet…",
 };
 
-const PROVIDER_LABEL: Record<OidcProviderName, string> = {
-  google: "Google",
-  microsoft: "Microsoft 365",
-};
-
 /**
  * Pick a handle and join. Where the network runs a faucet (local), one
  * sponsored tx does it; on claim-gated networks a verifiable claim IS the
- * signup — its reward funds your first posts.
+ * signup — its reward funds your first posts. Any claim works (Google, an
+ * Ethereum address/balance, ENS, a token, or a GitHub SSH key), so the same
+ * Claims panel drives registration in "register mode".
  */
 export function Onboarding({
   deployment,
   busy,
   phase,
+  activeType,
   error,
+  address,
   onRegister,
-  onRegisterWithOidc,
-  onRegisterWithEth,
+  registerActions,
   onImport,
 }: {
   deployment: Deployment;
   busy: boolean;
   phase: VerifyPhase | null;
+  /** Which claim type is mid-flight (matches `phase`) — for the Claims panel. */
+  activeType: string | null;
   error: string | null;
+  /** Connected account address — shown in the SSH signing command. */
+  address: string;
   onRegister: (name: string) => void;
-  onRegisterWithOidc: (name: string, provider: OidcProviderName) => void;
-  onRegisterWithEth: (name: string, provider: Eip1193Provider) => void;
+  /** Builds register-with-claim actions bound to the chosen handle. */
+  registerActions: (name: string) => ClaimActions;
   onImport: (json: string) => void;
 }) {
   const [name, setName] = useState("");
@@ -51,15 +53,13 @@ export function Onboarding({
   const gated = isClaimGated(deployment);
   const working = busy || phase !== null;
 
-  const oidcChoices = (Object.keys(PROVIDER_LABEL) as OidcProviderName[]).filter(
-    (p) => deployment.oidc[p]?.clientId,
-  );
-
-  const registerWithEth = async () => {
-    const wallets = await discoverEthWallets();
-    if (wallets.length === 0) throw new Error("No Ethereum wallet found");
-    onRegisterWithEth(name, wallets[0].provider);
-  };
+  // Registration shows every claim the network offers as a way in (none claimed
+  // yet — there's no pseudonym).
+  const registerClaims: ClaimStatus[] = deployment.claims.map((info) => ({
+    info,
+    value: 0n,
+    label: null,
+  }));
 
   return (
     <div className={css.card}>
@@ -105,36 +105,30 @@ export function Onboarding({
         )}
       </div>
       {gated && (
-        <div className={css.providerRow}>
-          {oidcChoices.map((p) => (
-            <button
-              key={p}
-              className={css.provider}
-              disabled={!valid || working}
-              onClick={() => onRegisterWithOidc(name, p)}
-              data-testid={`register-${p}-button`}
-            >
-              {PROVIDER_LABEL[p]}
-            </button>
-          ))}
-          <button
-            className={css.provider}
-            disabled={!valid || working}
-            onClick={() => void registerWithEth().catch(() => {})}
-            data-testid="register-eth-button"
-          >
-            ⟠ Ethereum
-          </button>
-          {oidcChoices.length === 0 && (
-            <span className={css.hint}>
-              (no identity providers configured — Ethereum only)
-            </span>
+        <>
+          {!valid && (
+            <span className={css.hint}>pick a handle above, then prove a claim to join ↓</span>
           )}
-        </div>
+          <Claims
+            claims={registerClaims}
+            phase={phase}
+            activeType={activeType}
+            error={error}
+            address={address}
+            actions={registerActions(name)}
+            disabled={!valid || working}
+            heading="Prove one thing to join"
+            subheading="your claim's reward funds your first posts — Voice pays the fee"
+          />
+        </>
       )}
-      {phase && PHASE_LABEL[phase] && <span className={css.status}>{PHASE_LABEL[phase]}</span>}
-      {busy && !phase && <span className={css.status}>Proving + sending the sponsored tx…</span>}
-      {error && (
+      {!gated && phase && PHASE_LABEL[phase] && (
+        <span className={css.status}>{PHASE_LABEL[phase]}</span>
+      )}
+      {!gated && busy && !phase && (
+        <span className={css.status}>Proving + sending the sponsored tx…</span>
+      )}
+      {!gated && error && (
         <span className={css.error} role="alert">
           {error}
         </span>

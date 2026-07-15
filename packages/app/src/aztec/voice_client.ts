@@ -23,6 +23,15 @@ import { txProgress } from "./tx_progress.ts";
 
 import type { VoiceContract } from "@voice/contracts/Voice";
 import { stringToFields, fieldsToString, NAME_FIELDS, CONTENT_FIELDS } from "@voice/contracts/encoding";
+import {
+  parseSshSig,
+  buildSshBlob,
+  buildEd25519Capsule,
+  buildRsaCapsule,
+  RSA_SUPPORTED_BITS,
+  SSH_NAMESPACE,
+} from "@voice/contracts/ssh";
+import { sha256 } from "viem";
 import type { ClaimInfo, Deployment, OidcProviderName } from "./deployment.ts";
 import { startSignIn, proveOidcClaim, type OrgClaimPhase } from "./org_claim.ts";
 import {
@@ -52,12 +61,15 @@ const loadOrgVerifierContract = () => import("@voice/contracts/OrgVerifier");
 const loadEthVerifierContract = () => import("@voice/contracts/EthVerifier");
 const loadEthStateVerifierContract = () => import("@voice/contracts/EthStateVerifier");
 const loadSshVerifierContract = () => import("@voice/contracts/SshVerifier");
+const loadSshEd25519VerifierContract = () => import("@voice/contracts/SshEd25519Verifier");
+const loadSshRsaVerifierContract = () => import("@voice/contracts/SshRsaVerifier");
 
 const PROOF_CAPSULE_SLOT = new Fr(1n); // BalanceClaimHints (also token account side)
 const ENS_ACCOUNT_CAPSULE_SLOT = new Fr(2n);
 const ENS_STORAGE_CAPSULE_SLOT = new Fr(3n);
 const HEADER_CAPSULE_SLOT = new Fr(4n);
 const TOKEN_STORAGE_CAPSULE_SLOT = new Fr(5n);
+const SSH_CAPSULE_SLOT = new Fr(1n); // SshVerifier CAPSULE_SLOT (its own address space)
 
 /** Shown when an MPT claim (balance/ENS/token) is attempted with no fresh L1
  * anchor — the user refreshes the anchor (Verify panel) first. */
@@ -193,11 +205,11 @@ export function claimLabel(info: ClaimInfo | undefined, value: bigint): string {
       const hex = value.toString(16).padStart(40, "0");
       return `🖼 0x${hex.slice(0, 4)}…${hex.slice(-4)}`;
     }
-    case "ssh": {
-      // value = top 31 bytes of the SSH key's SHA-256 fingerprint.
-      const hex = value.toString(16).padStart(62, "0");
-      return `🔑 ${hex.slice(0, 8)}…`;
-    }
+    case "ssh":
+    case "ssh-ed25519":
+    case "ssh-rsa":
+      // value = packed GitHub username (the fingerprint is the nullifier).
+      return `🔑 github.com/${fieldsToString([value])}`;
     case "supporter": {
       // value = cumulative Fee Juice (wei) contributed via top-ups.
       const whole = value / 10n ** 18n;
@@ -258,7 +270,16 @@ export class VoiceClient {
     const node = createAztecNodeClient(deployment.nodeUrl);
     const { realProofs } = await node.getNodeInfo();
     const wallet = await VoiceEmbeddedWallet.create<VoiceEmbeddedWallet>(node, {
-      pxe: { proverEnabled: realProofs },
+      pxe: {
+        proverEnabled: realProofs,
+        // Client-IVC CRS must cover the largest circuit in the fold. bb.js
+        // defaults to 2^19 points — enough for OIDC/ETH-address claims, but the
+        // anchored balance/ENS/token claims (MPT walk + block-header keccak)
+        // reach ~2^20, so the default fails with "prover trying to get too many
+        // points in MemBn254CrsFactory". Size up (2^21 = headroom over the
+        // two-walk ENS/token claims).
+        proverOrOptions: { srsSize: 2 ** 21 },
+      },
     });
 
     onPhase?.("account");
@@ -292,6 +313,8 @@ export class VoiceClient {
     const { EthVerifierContractArtifact } = await loadEthVerifierContract();
     const { EthStateVerifierContractArtifact } = await loadEthStateVerifierContract();
     const { SshVerifierContractArtifact } = await loadSshVerifierContract();
+    const { SshEd25519VerifierContractArtifact } = await loadSshEd25519VerifierContract();
+    const { SshRsaVerifierContractArtifact } = await loadSshRsaVerifierContract();
     // Every OIDC provider shares the OrgVerifier artifact (one instance each);
     // the ETH + SSH verifiers have their own. Drive the list off the registry so
     // widening providers needs no change here.
@@ -305,6 +328,8 @@ export class VoiceClient {
       [deployment.verifiers.ethAddress, EthVerifierContractArtifact],
       [deployment.verifiers.ethState, EthStateVerifierContractArtifact],
       [deployment.verifiers.ssh, SshVerifierContractArtifact],
+      [deployment.verifiers.sshEd25519, SshEd25519VerifierContractArtifact],
+      [deployment.verifiers.sshRsa, SshRsaVerifierContractArtifact],
     ] as const;
     await Promise.all(
       verifierArtifacts.map(async ([address, artifact]) => {
@@ -792,6 +817,131 @@ export class VoiceClient {
         ...(await nodeCapsules(verifier, this.account, STORAGE_NODE_SEP, tok.storageNodes)),
       ],
       registerName,
+    );
+  }
+
+  /**
+   * Prove control of a GitHub-listed `ecdsa-sha2-nistp256` SSH key from a real
+   * `ssh-keygen -Y sign -n voice` signature of "Voice binds 0x<account>". The
+   * SshVerifier rebuilds the SSHSIG blob (H = sha512(message)) and checks the
+   * P-256 signature + fingerprint in-circuit — no wallet, no browser proving.
+   *
+   * `username` becomes the on-chain badge (auditable, not proven): we pre-check
+   * the proven key is actually listed at api.github.com/users/<username>/keys so
+   * a typo'd or unlisted key fails here rather than minting an unverifiable
+   * badge. Pass `registerName` to onboard with this claim in one tx.
+   */
+  async claimSsh(
+    armoredSig: string,
+    username: string,
+    onPhase?: (phase: VerifyPhase) => void,
+    registerName?: string,
+  ): Promise<void> {
+    const handle = username.trim().replace(/^@/, "");
+    if (!handle) throw new Error("Enter your GitHub username");
+    const parsed = parseSshSig(armoredSig);
+    if (parsed.namespace !== SSH_NAMESPACE) {
+      throw new Error(
+        `That signature uses namespace "${parsed.namespace}" — re-run ssh-keygen with -n ${SSH_NAMESPACE}`,
+      );
+    }
+    // Pack early so an over-long username fails before any network call.
+    const claimValue = stringToFields(handle, 1)[0];
+
+    onPhase?.("proof");
+    await this.assertKeyListedOnGitHub(handle, parsed.pubkeyWire);
+
+    // Route by key type: ecdsa-sha2-nistp256 → SshVerifier (15), ssh-ed25519 →
+    // SshEd25519Verifier (16), ssh-rsa → SshRsaVerifier (18). All three surface
+    // the same github.com/<user> badge.
+    let kind: "ssh" | "ssh-ed25519" | "ssh-rsa";
+    let verifierAddr: string;
+    let capsuleData: Fr[];
+    if (parsed.keyType === "ssh-ed25519") {
+      [kind, verifierAddr, capsuleData] = [
+        "ssh-ed25519",
+        this.deployment.verifiers.sshEd25519,
+        buildEd25519Capsule(parsed),
+      ];
+    } else if (parsed.keyType === "ssh-rsa") {
+      if (!RSA_SUPPORTED_BITS.includes(parsed.modBits)) {
+        throw new Error(
+          `Your RSA key is ${parsed.modBits}-bit; only ${RSA_SUPPORTED_BITS.join("/")}-bit RSA is supported so far ` +
+            `— use an ed25519 or ecdsa key, or ask for this size to be added`,
+        );
+      }
+      [kind, verifierAddr, capsuleData] = [
+        "ssh-rsa",
+        this.deployment.verifiers.sshRsa,
+        buildRsaCapsule(parsed),
+      ];
+    } else {
+      [kind, verifierAddr, capsuleData] = ["ssh", this.deployment.verifiers.ssh, buildSshBlob(parsed)];
+    }
+    const verifier = AztecAddress.fromStringUnsafe(verifierAddr);
+    onPhase?.("send");
+    await this.submitClaim(
+      this.claimTypeFor(kind),
+      claimValue,
+      [verifier],
+      [new Capsule(verifier, SSH_CAPSULE_SLOT, capsuleData, this.account)],
+      registerName,
+    );
+  }
+
+  /** Public audit made proactive: the proven key's fingerprint must appear among
+   * the user's GitHub keys. Checks BOTH `/keys` (authentication) and
+   * `/ssh_signing_keys` (signing) — a key can be listed as either. Both endpoints
+   * are CORS-friendly. A network/rate-limit failure only warns (the on-chain claim
+   * is what counts, GitHub is the audit); a genuine no-match is a hard error that
+   * shows the proven fingerprint so it's easy to compare with `ssh-keygen -lf`. */
+  private async assertKeyListedOnGitHub(username: string, pubkeyWire: Buffer): Promise<void> {
+    const want = sha256(new Uint8Array(pubkeyWire)); // "0x…" hex
+    const fingerprint =
+      "SHA256:" + Buffer.from(want.slice(2), "hex").toString("base64").replace(/=+$/, "");
+
+    let anyReachable = false;
+    let userMissing = false;
+    const matches = (rows: { key?: string }[]) =>
+      rows.some((k) => {
+        const b64 = k.key?.trim().split(/\s+/)[1];
+        if (!b64) return false;
+        try {
+          return sha256(new Uint8Array(Buffer.from(b64, "base64"))) === want;
+        } catch {
+          return false;
+        }
+      });
+
+    const checks = await Promise.all(
+      ["keys", "ssh_signing_keys"].map(async (endpoint) => {
+        try {
+          const res = await fetch(
+            `https://api.github.com/users/${encodeURIComponent(username)}/${endpoint}`,
+          );
+          if (res.status === 404) {
+            userMissing = true;
+            return false;
+          }
+          if (!res.ok) return false;
+          anyReachable = true;
+          return matches(await res.json());
+        } catch {
+          return false;
+        }
+      }),
+    );
+
+    if (checks.some(Boolean)) return;
+    if (userMissing) throw new Error(`No GitHub user “${username}”`);
+    if (!anyReachable) {
+      console.warn("Skipping GitHub key pre-check — couldn't reach api.github.com");
+      return;
+    }
+    throw new Error(
+      `The key you signed with (${fingerprint}) isn't listed on github.com/${username} ` +
+        `— add it on GitHub (Settings → SSH and GPG keys), fix the username, or sign with a ` +
+        `key that is listed (find a key's fingerprint with \`ssh-keygen -lf <key>.pub\`)`,
     );
   }
 

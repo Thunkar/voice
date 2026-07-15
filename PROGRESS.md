@@ -1014,17 +1014,86 @@ bb circuit where avoidable:
    *`token_claim.test.ts` — 4 green (below-threshold reject, ERC-20 badge,
    ERC-721 balanceOf≥1 badge, wrong-token reject).*
 
-3. **GitHub SSH key ownership (15).** New self-sovereign `SshVerifier` (no inner
-   circuit, EthVerifier shape): the user ECDSA-signs the account binding with an
-   `ecdsa-sha2-nistp256` SSH key, the contract verifies it via `std::
-   ecdsa_secp256r1` and **re-derives the `ssh-keygen -lf` fingerprint in-circuit**
-   (SHA-256 of the 104-byte SSH-wire pubkey) as claim_value + nullifier. GitHub
-   identity is publicly auditable via `github.com/<user>.keys`, not proven
-   in-circuit (repo *contribution* would need commit-history proofs — noted as a
-   follow-up). Gotcha: Noir's P-256 verify enforces low-s, so
-   `scripts/ssh_proof.ts` normalizes signatures (any signer may emit high-s).
-   *`ssh_claim.test.ts` — 4 green (happy + reward, per-key sybil dedup,
-   account-binding replay reject, wrong-fingerprint reject).*
+3. **GitHub SSH key ownership (15).** Self-sovereign `SshVerifier` (no inner
+   circuit, EthVerifier shape), reworked 2026-07-15 to verify a **real
+   `ssh-keygen -Y sign` SSHSIG** (not a raw ECDSA sig): the user signs the
+   account binding `"Voice binds 0x<account>"` with `ssh-keygen -Y sign -n voice`
+   using their `ecdsa-sha2-nistp256` key. The circuit rebuilds exactly what
+   ssh-keygen signed — `H = sha512(message)` then
+   `digest = sha256("SSHSIG" ‖ str("voice") ‖ str("") ‖ str("sha512") ‖ str(H))`
+   (97-byte blob) — verifies the P-256 signature over `digest` via
+   `std::ecdsa_secp256r1`, and **re-derives the `ssh-keygen -lf` fingerprint
+   in-circuit** (SHA-256 of the 104-byte SSH-wire pubkey) as the per-key
+   nullifier (`unique_id`). **`claim_value` is now the GitHub username** (packed,
+   ≤31 bytes, right-aligned) — passed through unconstrained, publicly auditable
+   via `api.github.com/users/<username>/keys` (compute each key's fingerprint,
+   check the on-chain `poseidon2([15, fingerprint])` nullifier), not proven
+   in-circuit. The sha512 (needed for H) comes from a **vendored** `noir-lang/
+   sha512` at `packages/contracts/lib/sha512` — upstream has NO git tags and
+   Nargo requires `tag` (rejects `rev`/`branch`), so vendoring is the only pin;
+   validated against the SHA-512("abc") NIST vector. (`zkpassport/sha512` is the
+   alternative the dropped GitVerifier referenced; noir-lang's emits benign
+   under-constrained-Brillig warnings from a base4 optimisation — **re-audit
+   before mainnet**.) Gotcha: Noir's P-256 verify enforces low-s, so
+   `scripts/ssh_proof.ts` normalizes the parsed signature (ssh-mpint → 32-byte,
+   low-s). *`ssh_claim.test.ts` — 3 green with real `ssh-keygen -Y sign` sigs
+   (happy + username badge + reward, per-key sybil dedup, account-binding
+   reject).* **Browser flow wired** (2026-07-15): the armored-blob parser +
+   capsule packing live in browser-safe `packages/contracts/lib/ssh.ts`
+   (`@voice/contracts/ssh`, re-exported by `ssh_proof.ts` so node/tests share
+   one parser); `voice_client.claimSsh(armoredSig, username, onPhase?,
+   registerName?)` parses, packs `stringToFields(username,1)` as claim_value,
+   pre-checks the key is listed at `api.github.com/users/<u>/keys` (viem sha256
+   fingerprint match; a fetch/rate-limit failure only warns), then `submitClaim`;
+   `formatClaimValue` "ssh" now shows `github.com/<username>`. Claims.tsx SSH row
+   un-gated with a username input + armored-signature textarea (shows the exact
+   `printf 'Voice binds <addr>' … ssh-keygen -Y sign -n voice …` command). App
+   typechecks + `vite build` clean; **not yet driven in-browser** (needs a live
+   deploy + wallet).
+
+   **ed25519 curve added** (2026-07-15): the common GitHub key type
+   (`ssh-ed25519`) as a SEPARATE contract `SshEd25519Verifier` + claim type 16 —
+   separate on purpose, because ACIR compiles both `if` branches into the circuit,
+   so folding both curves into one `verify` would burden every cheap P-256 claim
+   with the huge ed25519 gates. Uses `willemolding/noir-ed25519` (v0.1.0-alpha.1,
+   git+tag — RFC-8032, deps `noir-bignum` v0.10.0 + `noir-edwards-bignum` +
+   `zkpassport/sha512`; all tagged, no vendoring; its 6 RFC vectors pass under
+   beta.22). Same SSHSIG shape; Ed25519 signs the 97-byte blob directly. Pubkey A
+   and sig point R arrive DECOMPRESSED as (x,y) 120-bit bignum limbs in the
+   capsule (13 fields) — the browser decompresses via `@noble/curves` (`lib/ssh.ts`
+   `buildEd25519Capsule`), the circuit re-checks on-curve + signature and
+   recomputes `compress(A)` for the hash/fingerprint. Circuit is large (VK-gen
+   peak ~556 MiB vs P-256's ~225; integration proving ~9.5 s/claim vs ~2.3) but
+   compiles + generates its VK. `voice_client.claimSsh` auto-detects the curve
+   from the pasted key and routes to type 15 (ecdsa) or 16 (ed25519); the app
+   shows ONE "GitHub SSH key" row (ed25519 entry filtered; hidden once earned via
+   either curve).
+
+   **RSA curve added** (2026-07-15): GitHub `ssh-rsa` keys as a third SEPARATE
+   contract `SshRsaVerifier` + claim type 18, **fixed 3072-bit** (the common
+   GitHub RSA size; ModBits/NumLimbs are compile-time — 2048/4096 need sibling
+   contracts, the app routes by parsed modulus bits and errors clearly on
+   unsupported sizes). `ssh-keygen -Y sign` with RSA emits **rsa-sha2-512** (RSA
+   PKCS#1 v1.5 over `sha512(blob)`), verified in-circuit by **vendored**
+   `zkpassport/noir_rsa` (`packages/contracts/lib/noir_rsa`, commit 7f77920 =
+   main/v0.11.0 — vendored because only main has beta.22-compatible deps: the
+   newest TAG v0.9.2 still pins sha512 v0.1.0, which fails on beta.22
+   `std::wrapping_add`/`u1`; Nargo needs a `tag`, so main can't be a remote dep).
+   Surprisingly CHEAP — ~5k ACIR opcodes for the modexp (e=65537 is 17 bits →
+   ~17 squarings), lighter than ed25519; VK-gen peak ~300 MiB, integration
+   proving ~2.8 s. Capsule = modulus ‖ Barrett `redc_param` ‖ signature as 26×
+   120-bit limbs (78 fields); `redc = floor(2^(2·3072+6)/n)` computed in
+   `lib/ssh.ts buildRsaCapsule` — redc is only an unconstrained hint (a wrong one
+   can't forge, the in-circuit `a·b = q·n + r` constraint enforces reduction).
+   Fingerprint = sha256(reconstructed `str("ssh-rsa")‖mpint(65537)‖mpint(n)`
+   wire). Note: noir_rsa's PKCS#1 compare hard-asserts (doesn't return false), so
+   a bad RSA sig fails as `assert(padded_sha512_hash==msg_hash)` not "Invalid
+   signature" — still a rejected tx. `claimSsh` now 3-way routes (15/16/18) all
+   to one github.com/<user> badge; `assertKeyListedOnGitHub` checks BOTH
+   `/keys` + `/ssh_signing_keys` and shows the proven fingerprint on mismatch.
+   *`ssh_claim.test.ts` — 9/9 green (all 3 curves, real `ssh-keygen -Y sign`
+   sigs).* App tsc + vite build + full contracts build + deploy.ts tsc clean.
+   Testnet redeploy TODO (now deploys THREE SSH verifiers).
 
 Storage-proof browser flows (ENS, ERC-20, ERC-721) stay "soon" in the UI (they
 need a real L1 with the user's assets); OIDC widening is fully wired in-browser.

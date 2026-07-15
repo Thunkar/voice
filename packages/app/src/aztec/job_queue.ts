@@ -74,6 +74,9 @@ export interface Job {
   ephemeral?: boolean;
   /** Free-form phase label for ephemeral jobs (their phases aren't TxPhases). */
   phaseLabel?: string;
+  /** Stepper position (0..STEPS-1) for an ephemeral job's pre-tx ceremony
+   * phases, before its tx starts emitting real `phase` events. */
+  step?: number;
   txHash?: string;
   error?: string;
   cancelRequested?: boolean;
@@ -208,7 +211,12 @@ class JobQueue {
     kind: JobKind,
     label: string,
     summary: string,
-  ): { setPhase: (phaseLabel: string) => void; done: () => void; fail: (error: string) => void } {
+  ): {
+    id: string;
+    setPhase: (phaseLabel: string, step?: number) => void;
+    done: () => void;
+    fail: (error: string) => void;
+  } {
     const id = crypto.randomUUID();
     const now = Date.now();
     const job: Job = {
@@ -225,8 +233,13 @@ class JobQueue {
     this.jobs.push(job);
     this.emit();
     return {
-      setPhase: (phaseLabel: string) => {
+      id,
+      // Pre-tx ceremony phases report here (`step` moves the stepper). Once the
+      // claim's tx starts, the wallet's real `phase` events take over (via
+      // txProgress.runWithTxId(id, …) → the attach() subscription sets job.phase).
+      setPhase: (phaseLabel: string, step?: number) => {
         job.phaseLabel = phaseLabel;
+        if (step !== undefined) job.step = step;
         job.updatedAt = Date.now();
         this.emit();
       },

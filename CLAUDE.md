@@ -77,8 +77,11 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   local-only, surfaced as "soon"), 3 Google org, 4 Microsoft org (both reveal
   the employer *domain*), 6 ETH address, 7 ETH balance, 8 ENS name, 13 ERC-20
   balance, 14 ERC-721 holder (both one balanceOf storage proof in
-  EthStateVerifier), 15 GitHub SSH key (P-256 signature, self-sovereign like
-  ETH address), 17 supporter (a **pseudoclaim** — not verifier-backed; `topup`
+  EthStateVerifier), 15/16/18 GitHub SSH key (one "github.com/<user>" badge over
+  three self-sovereign SSHSIG verifiers: 15 = ecdsa-sha2-nistp256, 16 =
+  ssh-ed25519, 18 = ssh-rsa 3072-bit — separate contracts because ACIR compiles
+  all `if` branches; the app routes by the pasted key type), 17 supporter (a
+  **pseudoclaim** — not verifier-backed; `topup`
   accumulates total FJ contributed into the badge). Types 5/9–12 (Apple/GitLab/
   Discord/Twitch/LinkedIn "account" claims on the `account_jwt` circuit) were
   **removed**: they revealed no attribute, only weak sybil resistance. Every

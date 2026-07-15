@@ -33,6 +33,8 @@ export type ClaimKind =
   | "erc20"
   | "erc721"
   | "ssh"
+  | "ssh-ed25519"
+  | "ssh-rsa"
   | "supporter";
 
 export interface ClaimInfo {
@@ -58,6 +60,8 @@ export interface Deployment {
     ethAddress: string;
     ethState: string;
     ssh: string;
+    sshEd25519: string;
+    sshRsa: string;
   };
   /** L1 VoiceAnchor address (trustless state anchor), if bound. */
   ethAnchor: string | null;

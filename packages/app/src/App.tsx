@@ -8,12 +8,13 @@ import type { FeedPost, Profile, VerifyPhase } from "./aztec/voice_client.ts";
 import { humanizeError } from "./aztec/errors.ts";
 import type { Eip1193Provider } from "./aztec/eth_claim.ts";
 import { jobQueue, type Job } from "./aztec/job_queue.ts";
+import { txProgress } from "./aztec/tx_progress.ts";
 import { useConnections } from "./connection.ts";
 import { Header } from "./components/Header.tsx";
 import { Onboarding } from "./components/Onboarding.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Feed } from "./components/Feed.tsx";
-import { Claims } from "./components/Claims.tsx";
+import { Claims, type ClaimActions } from "./components/Claims.tsx";
 import { TopUp } from "./components/TopUp.tsx";
 import { Admin } from "./components/Admin.tsx";
 import { JobTray } from "./components/JobTray.tsx";
@@ -39,6 +40,22 @@ const CLAIM_PHASE_LABEL: Record<string, string> = {
   send: "submitting",
   bridge: "bridge",
   wait: "confirming",
+};
+
+/** Approximate stepper position (into JobTray's STEPS) for each pre-tx claim
+ * ceremony phase, so the tray's bars advance during OAuth/signing/browser
+ * proving. Once the claim's own tx starts, its real tx phases take over. */
+const CLAIM_PHASE_STEP: Record<string, number> = {
+  wallet: 1,
+  signin: 1,
+  sign: 1,
+  keys: 2,
+  proof: 2,
+  witness: 2,
+  prove: 3,
+  bridge: 2,
+  send: 4,
+  wait: 5,
 };
 
 /**
@@ -236,10 +253,14 @@ export default function App() {
       const job = jobQueue.track("claim", label, summary);
       const onPhase = (p: VerifyPhase) => {
         setVerifyPhase(p);
-        job.setPhase(CLAIM_PHASE_LABEL[p] ?? p);
+        job.setPhase(CLAIM_PHASE_LABEL[p] ?? p, CLAIM_PHASE_STEP[p]);
       };
       try {
-        await fn(onPhase);
+        // Tag the claim's own tx with the job id so the wallet's real tx-phase
+        // events flow to this tray entry (via the queue's txProgress
+        // subscription) — otherwise the bars/label freeze on the last ceremony
+        // phase through the long proving/mining tail.
+        await txProgress.runWithTxId(job.id, () => fn(onPhase));
         job.done();
         await refresh();
       } catch (err) {
@@ -260,6 +281,40 @@ export default function App() {
         (c) => c.kind === kind && (provider === undefined || c.provider === provider),
       )?.type ?? null,
     [deployment],
+  );
+
+  // Registration-mode claim actions: the same claim flows as the Verify panel,
+  // but each registers the pseudonym in one atomic `register_with_claim` tx
+  // (passing the chosen handle). Lets any claim — not just Google/Ethereum — be
+  // the signup, its reward funding the first posts.
+  const registerActions = useCallback(
+    (name: string): ClaimActions => ({
+      onOidc: (provider) =>
+        void runClaim(claimTypeOf("oidc", provider), "Register", `@${name}`, (onPhase) =>
+          client!.registerWithOidc(name, provider, onPhase),
+        ),
+      onEthAddress: (provider) =>
+        void runClaim(claimTypeOf("eth-address"), "Register", `@${name}`, (onPhase) =>
+          client!.registerWithEthAddress(name, provider, onPhase),
+        ),
+      onEthBalance: (provider, threshold) =>
+        void runClaim(claimTypeOf("eth-balance"), "Register", `@${name}`, (onPhase) =>
+          client!.claimEthBalance(provider, threshold, onPhase, name),
+        ),
+      onEns: (provider, label) =>
+        void runClaim(claimTypeOf("ens"), "Register", `@${name}`, (onPhase) =>
+          client!.claimEns(provider, label, onPhase, name),
+        ),
+      onToken: (provider, token, slot, threshold, kind) =>
+        void runClaim(claimTypeOf(kind), "Register", `@${name}`, (onPhase) =>
+          client!.claimToken(provider, token, slot, threshold, kind, onPhase, name),
+        ),
+      onSsh: (armoredSig, username) =>
+        void runClaim(claimTypeOf("ssh"), "Register 🔑", `@${name}`, (onPhase) =>
+          client!.claimSsh(armoredSig, username, onPhase, name),
+        ),
+    }),
+    [client, runClaim, claimTypeOf],
   );
 
   const topup = useCallback(
@@ -395,18 +450,11 @@ export default function App() {
               deployment={deployment}
               busy={registering}
               phase={verifyPhase}
+              activeType={verifyType}
               error={composerError ?? verifyError}
+              address={client.address.toString()}
               onRegister={doRegister}
-              onRegisterWithOidc={(name, provider) =>
-                void runClaim(claimTypeOf("oidc", provider), "Register", `@${name}`, (onPhase) =>
-                  client.registerWithOidc(name, provider, onPhase),
-                )
-              }
-              onRegisterWithEth={(name, provider) =>
-                void runClaim(claimTypeOf("eth-address"), "Register", `@${name}`, (onPhase) =>
-                  client.registerWithEthAddress(name, provider, onPhase),
-                )
-              }
+              registerActions={registerActions}
               onImport={importAccount}
             />
           )}
@@ -467,6 +515,7 @@ export default function App() {
                 phase={verifyPhase}
                 activeType={verifyType}
                 error={verifyError}
+                address={client.address.toString()}
                 actions={{
                   onOidc: (provider) =>
                     void runClaim(claimTypeOf("oidc", provider), "Verify 🏢", "workplace", (onPhase) =>
@@ -490,6 +539,10 @@ export default function App() {
                       "Verify",
                       kind === "erc20" ? "ERC-20 balance" : "NFT holder",
                       (onPhase) => client.claimToken(provider, token, slot, threshold, kind, onPhase),
+                    ),
+                  onSsh: (armoredSig, username) =>
+                    void runClaim(claimTypeOf("ssh"), "Verify 🔑", `github.com/${username}`, (onPhase) =>
+                      client.claimSsh(armoredSig, username, onPhase),
                     ),
                 }}
               />

@@ -33,6 +33,8 @@ import { OrgVerifierContract } from "../packages/contracts/artifacts/OrgVerifier
 import { EthVerifierContract } from "../packages/contracts/artifacts/EthVerifier.ts";
 import { EthStateVerifierContract } from "../packages/contracts/artifacts/EthStateVerifier.ts";
 import { SshVerifierContract } from "../packages/contracts/artifacts/SshVerifier.ts";
+import { SshEd25519VerifierContract } from "../packages/contracts/artifacts/SshEd25519Verifier.ts";
+import { SshRsaVerifierContract } from "../packages/contracts/artifacts/SshRsaVerifier.ts";
 import { getOrgCircuitVkHash, jwksKeyHashes } from "./org_proof.ts";
 import { stubKeyHash } from "./oidc_stub_key.ts";
 import { deployVoiceAnchor, anchorBlock } from "./anchor.ts";
@@ -137,6 +139,10 @@ const NFT_REWARD = 110n;
 // SSH-key ownership (15): control of an ecdsa-sha2-nistp256 GitHub SSH key.
 const SSH_CLAIM_TYPE = 15n;
 const SSH_REWARD = 80n;
+const SSH_ED25519_CLAIM_TYPE = 16n;
+const SSH_ED25519_REWARD = 80n;
+const SSH_RSA_CLAIM_TYPE = 18n;
+const SSH_RSA_REWARD = 80n;
 
 /**
  * The single claim-type reference (mirrored in CLAUDE.md). Everything the app
@@ -162,6 +168,8 @@ export const CLAIM_REGISTRY = [
   { type: TOKEN_CLAIM_TYPE, name: "ERC-20 balance", reward: TOKEN_REWARD, kind: "erc20" },
   { type: NFT_CLAIM_TYPE, name: "NFT holder", reward: NFT_REWARD, kind: "erc721" },
   { type: SSH_CLAIM_TYPE, name: "GitHub SSH key", reward: SSH_REWARD, kind: "ssh" },
+  { type: SSH_ED25519_CLAIM_TYPE, name: "GitHub SSH key (ed25519)", reward: SSH_ED25519_REWARD, kind: "ssh-ed25519" },
+  { type: SSH_RSA_CLAIM_TYPE, name: "GitHub SSH key (RSA)", reward: SSH_RSA_REWARD, kind: "ssh-rsa" },
   // Not verifier-backed: `topup` mints this, accumulating total FJ contributed.
   { type: 17n, name: "Supporter", reward: 0n, kind: "supporter" },
 ] as const;
@@ -226,6 +234,8 @@ async function writeAppDeployment(
       ethAddress: ctx.contract("ethVerifier").toString(),
       ethState: ctx.contract("ethStateVerifier").toString(),
       ssh: ctx.contract("sshVerifier").toString(),
+      sshEd25519: ctx.contract("sshEd25519Verifier").toString(),
+      sshRsa: ctx.contract("sshRsaVerifier").toString(),
     },
     /** L1 VoiceAnchor address (trustless state anchor) + an ETH RPC for proofs. */
     ethAnchor,
@@ -481,6 +491,68 @@ async function main() {
           ctx
             .instance("voice")
             .methods.set_verifier(SSH_CLAIM_TYPE, ctx.contract("sshVerifier"), SSH_REWARD),
+      },
+      // SSH-key ownership verifier (self-sovereign ed25519 — the common GitHub
+      // key type; a separate contract from the P-256 one, see SshEd25519Verifier).
+      sshEd25519Verifier: {
+        kind: "contract",
+        contract: SshEd25519VerifierContract,
+        deployer: (resolve) => resolve.account("admin"),
+        salt: new Fr(0x0805n),
+        mode: "publish",
+      },
+      setVerifier_sshEd25519: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "sshEd25519Verifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(SSH_ED25519_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(
+              SSH_ED25519_CLAIM_TYPE,
+              ctx.contract("sshEd25519Verifier"),
+              SSH_ED25519_REWARD,
+            ),
+      },
+      // SSH-key ownership verifier (self-sovereign RSA — GitHub ssh-rsa keys, via
+      // zkpassport noir_rsa PKCS#1 v1.5; a separate contract, fixed 3072-bit).
+      sshRsaVerifier: {
+        kind: "contract",
+        contract: SshRsaVerifierContract,
+        deployer: (resolve) => resolve.account("admin"),
+        salt: new Fr(0x0806n),
+        mode: "publish",
+      },
+      setVerifier_sshRsa: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "sshRsaVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(SSH_RSA_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(SSH_RSA_CLAIM_TYPE, ctx.contract("sshRsaVerifier"), SSH_RSA_REWARD),
       },
       // ETH balance + ENS verifier (MPT proofs vs admin-attested state roots).
       // ens_registry = mainnet ENS registry address as a Field.

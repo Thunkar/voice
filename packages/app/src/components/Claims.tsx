@@ -31,6 +31,7 @@ export interface ClaimActions {
     threshold: bigint,
     kind: "erc20" | "erc721",
   ) => void;
+  onSsh: (armoredSig: string, username: string) => void;
 }
 
 /** One wallet-picking flow shared by every ETH-wallet row. `pick` runs `use`
@@ -67,25 +68,53 @@ export function Claims({
   phase,
   activeType,
   error,
+  address,
   actions,
+  disabled = false,
+  heading = "Verify & earn",
+  subheading = "prove things about yourself — on your device, in zero knowledge",
 }: {
   claims: ClaimStatus[];
   phase: VerifyPhase | null;
   /** Which claim type is mid-flight (matches `phase`). */
   activeType: string | null;
   error: string | null;
+  /** The connected account address — shown in the SSH signing command. */
+  address: string;
   actions: ClaimActions;
+  /** Force every action disabled (e.g. registration mode before a valid handle). */
+  disabled?: boolean;
+  /** Card header — overridable so the same panel reads right at registration. */
+  heading?: string;
+  subheading?: string;
 }) {
   const [threshold, setThreshold] = useState("1");
   const [ensLabel, setEnsLabel] = useState("");
   const [tokenAddr, setTokenAddr] = useState("");
   const [tokenSlot, setTokenSlot] = useState("0");
+  const [sshUser, setSshUser] = useState("");
+  const [sshSig, setSshSig] = useState("");
+  const [sshCopied, setSshCopied] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const { wallets, setWallets, pick, choose } = useEthWallet();
 
   // "supporter" is a pseudoclaim earned by topping up, not something to verify
   // here — it shows as a badge once earned, never as a claimable row.
-  const unclaimed = claims.filter((c) => c.value === 0n && c.info.kind !== "supporter");
+  //
+  // "GitHub SSH key" is one logical claim over two curves (ecdsa = type 15,
+  // ed25519 = type 16): show a single row (the ecdsa entry) whose paste form
+  // auto-detects the curve, hide it once earned via EITHER curve, and never
+  // render the ed25519 entry as its own row.
+  const isGithub = (k: string) => k === "ssh" || k === "ssh-ed25519" || k === "ssh-rsa";
+  const hasGithub = claims.some((c) => isGithub(c.info.kind) && c.value !== 0n);
+  const unclaimed = claims.filter(
+    (c) =>
+      c.value === 0n &&
+      c.info.kind !== "supporter" &&
+      c.info.kind !== "ssh-ed25519" &&
+      c.info.kind !== "ssh-rsa" &&
+      !(c.info.kind === "ssh" && hasGithub),
+  );
   if (unclaimed.length === 0) return null;
 
   const busy = phase !== null;
@@ -99,13 +128,13 @@ export function Claims({
   };
 
   const rowButton = (c: ClaimStatus) => {
-    const disabled = busy;
+    const rowDisabled = busy || disabled;
     switch (c.info.kind) {
       case "oidc":
         return (
           <button
             className={css.button}
-            disabled={disabled}
+            disabled={rowDisabled}
             onClick={() => actions.onOidc(c.info.provider!)}
             data-testid={c.info.provider === "google" ? "verify-work-button" : `verify-${c.info.provider}-button`}
           >
@@ -125,7 +154,7 @@ export function Claims({
         return (
           <button
             className={css.button}
-            disabled={disabled}
+            disabled={rowDisabled}
             data-testid="claim-eth-button"
             onClick={() => withWallet(actions.onEthAddress)}
           >
@@ -145,7 +174,7 @@ export function Claims({
             <span className={css.unit}>ETH</span>
             <button
               className={css.button}
-              disabled={disabled || threshold === "" || threshold === "0"}
+              disabled={rowDisabled || threshold === "" || threshold === "0"}
               onClick={() => withWallet((p) => actions.onEthBalance(p, BigInt(threshold)))}
             >
               Prove
@@ -165,7 +194,7 @@ export function Claims({
             <span className={css.unit}>.eth</span>
             <button
               className={css.button}
-              disabled={disabled || ensLabel === ""}
+              disabled={rowDisabled || ensLabel === ""}
               data-testid="claim-ens-button"
               onClick={() => withWallet((p) => actions.onEns(p, ensLabel))}
             >
@@ -194,7 +223,7 @@ export function Claims({
             />
             <button
               className={css.button}
-              disabled={disabled || !/^0x[0-9a-fA-F]{40}$/.test(tokenAddr) || tokenSlot === ""}
+              disabled={rowDisabled || !/^0x[0-9a-fA-F]{40}$/.test(tokenAddr) || tokenSlot === ""}
               data-testid={`claim-${c.info.kind}-button`}
               onClick={() =>
                 withWallet((p) =>
@@ -212,15 +241,68 @@ export function Claims({
             </button>
           </span>
         );
-      case "ssh":
+      case "ssh-ed25519": // filtered out of `unclaimed`; here only for exhaustiveness
+      case "ssh-rsa": // (same)
+      case "ssh": {
+        // Paste a real `ssh-keygen -Y sign -n voice` signature of the binding
+        // message — no wallet, no browser proving; the badge is your username.
+        // The form accepts either curve (ecdsa or ed25519); claimSsh auto-routes.
+        const ready = sshUser.trim() !== "" && /BEGIN SSH SIGNATURE/.test(sshSig);
+        // Signs the account binding with your GitHub SSH key. id_ed25519 is
+        // GitHub's common key; swap `-f` for id_ecdsa (or your key) if needed.
+        const sshCmd =
+          `printf 'Voice binds ${address}' > v && \\\n` +
+          `ssh-keygen -Y sign -n voice -f ~/.ssh/id_ed25519 v && cat v.sig`;
+        const copyCmd = () => {
+          void navigator.clipboard?.writeText(sshCmd).then(
+            () => {
+              setSshCopied(true);
+              setTimeout(() => setSshCopied(false), 1500);
+            },
+            () => setLocalError("Couldn't access the clipboard — copy the command manually"),
+          );
+        };
         return (
-          <span
-            className={css.soon}
-            title="SSH-key proofs land with the public deployment"
-          >
-            soon
+          <span className={css.sshForm}>
+            <div className={css.sshCmd}>
+              <div className={css.sshCmdHead}>
+                <span>1. sign the binding message with your GitHub key:</span>
+                <button
+                  className={css.copyButton}
+                  type="button"
+                  onClick={copyCmd}
+                  data-testid="claim-ssh-copy"
+                >
+                  {sshCopied ? "copied ✓" : "copy"}
+                </button>
+              </div>
+              <code className={css.sshCmdText}>{sshCmd}</code>
+            </div>
+            <input
+              className={css.smallInput}
+              aria-label="GitHub username"
+              placeholder="github username"
+              value={sshUser}
+              onChange={(e) => setSshUser(e.target.value.trim())}
+            />
+            <textarea
+              className={css.sshPaste}
+              aria-label="ssh-keygen -Y sign signature"
+              placeholder="2. paste the -----BEGIN SSH SIGNATURE----- block here"
+              value={sshSig}
+              onChange={(e) => setSshSig(e.target.value)}
+            />
+            <button
+              className={css.button}
+              disabled={rowDisabled || !ready}
+              data-testid="claim-ssh-button"
+              onClick={() => actions.onSsh(sshSig, sshUser)}
+            >
+              Prove
+            </button>
           </span>
         );
+      }
       case "supporter":
         return null; // earned by topping up, never listed here (filtered above)
     }
@@ -229,10 +311,8 @@ export function Claims({
   return (
     <section className={css.card} aria-label="Verify claims and earn dB">
       <div className={css.headerRow}>
-        <span className={css.title}>Verify &amp; earn</span>
-        <span className={css.subtitle}>
-          prove things about yourself — on your device, in zero knowledge
-        </span>
+        <span className={css.title}>{heading}</span>
+        <span className={css.subtitle}>{subheading}</span>
       </div>
       <ul className={css.list}>
         {unclaimed.map((c) => (
@@ -291,6 +371,8 @@ function claimIcon(info: ClaimInfo): string {
     case "erc721":
       return "🖼";
     case "ssh":
+    case "ssh-ed25519":
+    case "ssh-rsa":
       return "🔑";
     case "supporter":
       return "🎗";

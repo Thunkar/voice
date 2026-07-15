@@ -116,6 +116,73 @@ export const unit = style({
   color: vars.color.muted,
 });
 
+/** SSH row: username + a multiline armored-signature paste stack full width. */
+export const sshForm = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: "6px",
+  width: "100%",
+  alignItems: "stretch",
+});
+
+export const sshPaste = style({
+  background: vars.color.bg,
+  border: `1px solid ${vars.color.border}`,
+  color: vars.color.text,
+  borderRadius: vars.radius.sm,
+  fontFamily: vars.font.mono,
+  fontSize: "11px",
+  lineHeight: 1.35,
+  padding: "6px 8px",
+  width: "100%",
+  minHeight: "72px",
+  resize: "vertical",
+  ":focus": { borderColor: vars.color.accent, outline: "none" },
+});
+
+/** The "run this to sign" command block + its copy affordance. */
+export const sshCmd = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: "4px",
+});
+
+export const sshCmdHead = style({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "8px",
+  fontSize: "11px",
+  color: vars.color.muted,
+});
+
+export const copyButton = style({
+  background: "transparent",
+  border: `1px solid ${vars.color.border}`,
+  color: vars.color.accent,
+  borderRadius: vars.radius.sm,
+  fontSize: "11px",
+  fontWeight: 700,
+  padding: "2px 8px",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+  ":hover": { borderColor: vars.color.accent },
+});
+
+export const sshCmdText = style({
+  display: "block",
+  background: vars.color.bg,
+  border: `1px solid ${vars.color.border}`,
+  borderRadius: vars.radius.sm,
+  fontFamily: vars.font.mono,
+  fontSize: "11px",
+  lineHeight: 1.4,
+  padding: "6px 8px",
+  whiteSpace: "pre-wrap",
+  wordBreak: "break-all",
+  color: vars.color.text,
+});
+
 export const status = style({
   fontFamily: vars.font.mono,
   fontSize: "12px",
