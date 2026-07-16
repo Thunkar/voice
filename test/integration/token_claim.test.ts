@@ -20,11 +20,8 @@ import type { AztecAddress } from "@aztec/aztec.js/addresses";
 import { privateKeyToAccount } from "viem/accounts";
 import { hashMessage, recoverPublicKey } from "viem";
 
-import {
-  setupLocalNetwork,
-  LOCAL_L1_FUNDER_KEY,
-  type LocalNetwork,
-} from "../../lib/aztec-kit/testing/index.ts";
+import { setupLocalNetwork, type LocalNetwork } from "@aztec/aztec/testing";
+import { LOCAL_L1_FUNDER_KEY } from "../../scripts/networks.ts";
 import { VoiceContract, VoiceContractArtifact } from "../../packages/contracts/artifacts/Voice.ts";
 import {
   EthStateVerifierContract,

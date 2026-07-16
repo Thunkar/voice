@@ -35,6 +35,7 @@ export type ClaimKind =
   | "ssh"
   | "ssh-ed25519"
   | "ssh-rsa"
+  | "sale"
   | "supporter";
 
 export interface ClaimInfo {
@@ -67,6 +68,11 @@ export interface Deployment {
   ethAnchor: string | null;
   /** ENS registry the EthStateVerifier is bound to (mock on testnet). */
   ensRegistry: string;
+  /** Aztec token-sale AuctionHook + its `totalPurchased` slot (chain-dependent:
+   * Sepolia hook slot 3, mainnet hook slot 2). Proven for the sale-participant
+   * claim; the same `ethRpcUrl` serves the proof when the hook is on that L1. */
+  saleHook: string;
+  saleSlot: string;
   /** An Ethereum RPC for eth_getProof / headers (the rollup's L1). */
   ethRpcUrl: string;
   config: DeploymentConfig;

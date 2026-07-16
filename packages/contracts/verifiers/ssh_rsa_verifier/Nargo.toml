@@ -5,7 +5,7 @@ compiler_version = ">=0.25.0"
 type = "contract"
 
 [dependencies]
-aztec = { git = "https://github.com/AztecProtocol/aztec-packages/", tag = "v5.0.0", directory = "noir-projects/aztec-nr/aztec" }
+aztec = { git = "https://github.com/AztecProtocol/aztec-packages/", tag = "v5.0.1", directory = "noir-projects/aztec-nr/aztec" }
 sha256 = { git = "https://github.com/noir-lang/sha256", tag = "v0.3.0" }
 sha512 = { git = "https://github.com/zkpassport/sha512", tag = "v0.2.0" }
 noir_rsa = { path = "../../lib/noir_rsa" }

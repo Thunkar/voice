@@ -313,6 +313,10 @@ export default function App() {
         void runClaim(claimTypeOf("ssh"), "Register 🔑", `@${name}`, (onPhase) =>
           client!.claimSsh(armoredSig, username, onPhase, name),
         ),
+      onSale: (provider) =>
+        void runClaim(claimTypeOf("sale"), "Register 🎟", `@${name}`, (onPhase) =>
+          client!.claimSaleParticipant(provider, onPhase, name),
+        ),
     }),
     [client, runClaim, claimTypeOf],
   );
@@ -543,6 +547,10 @@ export default function App() {
                   onSsh: (armoredSig, username) =>
                     void runClaim(claimTypeOf("ssh"), "Verify 🔑", `github.com/${username}`, (onPhase) =>
                       client.claimSsh(armoredSig, username, onPhase),
+                    ),
+                  onSale: (provider) =>
+                    void runClaim(claimTypeOf("sale"), "Verify 🎟", "token sale", (onPhase) =>
+                      client.claimSaleParticipant(provider, onPhase),
                     ),
                 }}
               />

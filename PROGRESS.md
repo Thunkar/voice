@@ -1095,6 +1095,27 @@ bb circuit where avoidable:
    sigs).* App tsc + vite build + full contracts build + deploy.ts tsc clean.
    Testnet redeploy TODO (now deploys THREE SSH verifiers).
 
+4. **Aztec token-sale participant (19).** New `EthStateVerifier` claim type
+   (2026-07-16): proves an ETH address participated in the ignition token sale —
+   the same single-level `mapping(address=>uint) storage proof as ERC-20, but
+   the contract + slot are PINNED (init-once `set_sale_config`, read back via
+   `get_sale_hook`) to the sale **AztecAuctionHook**'s `totalPurchased` mapping,
+   and the bar is `> 0` (participated; binary badge, amount stays private). The
+   hook + slot differ by chain — **Sepolia** hook `0x00909344…` slot 3 (the
+   testnet default; testable NOW via the trustless anchor since the sale is over
+   and totalPurchased is static), **mainnet** hook `0x2DD6e0…` slot 2 (needs an
+   admin-attested mainnet root + mainnet RPC). Found the hook via a bidder's
+   internal call (auction→hook.validate) and validated slot 2 against 3 real
+   mainnet participants (getter == slot-2 storage). App: `claimSaleParticipant`
+   (mirrors `claimToken` vs the pinned hook), `formatClaimValue` "sale" →
+   "🎟 Aztec token sale", a Claims "Connect wallet" row, register+verify actions;
+   deploy.ts registers type 19 + `saleConfig`/`setVerifier_sale` (env
+   SALE_HOOK/SALE_SLOT). *`sale_claim.test.ts` — 3 green (badge + reward,
+   wrong-contract reject, wrong-slot reject).* Contract compiles, app tsc+build
+   clean. **Sequencer-operator claim investigated + deferred** — membership is a
+   two-level nested mapping in the shared GSE (`0xb6a3…`); needs a currently-
+   active validator address (grego setting one up).
+
 Storage-proof browser flows (ENS, ERC-20, ERC-721) stay "soon" in the UI (they
 need a real L1 with the user's assets); OIDC widening is fully wired in-browser.
 Contracts recompiled (eth_state_verifier VK ~9.6 GB peak; ssh_verifier light);

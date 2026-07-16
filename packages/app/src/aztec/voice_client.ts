@@ -210,6 +210,9 @@ export function claimLabel(info: ClaimInfo | undefined, value: bigint): string {
     case "ssh-rsa":
       // value = packed GitHub username (the fingerprint is the nullifier).
       return `🔑 github.com/${fieldsToString([value])}`;
+    case "sale":
+      // Binary "participated" marker — the amount stays private.
+      return "🎟 Aztec token sale";
     case "supporter": {
       // value = cumulative Fee Juice (wei) contributed via top-ups.
       const whole = value / 10n ** 18n;
@@ -808,6 +811,53 @@ export class VoiceClient {
     await this.submitClaim(
       this.claimTypeFor(kind),
       new Fr(BigInt(token)),
+      [verifier],
+      [
+        new Capsule(verifier, PROOF_CAPSULE_SLOT, [...binding.signatureFields, ...tok.accountFields], this.account),
+        new Capsule(verifier, TOKEN_STORAGE_CAPSULE_SLOT, tok.storageFields, this.account),
+        new Capsule(verifier, HEADER_CAPSULE_SLOT, headerCapsuleFields(header.header), this.account),
+        ...(await nodeCapsules(verifier, this.account, ACCOUNT_NODE_SEP, tok.accountNodes)),
+        ...(await nodeCapsules(verifier, this.account, STORAGE_NODE_SEP, tok.storageNodes)),
+      ],
+      registerName,
+    );
+  }
+
+  /**
+   * Prove the connected wallet participated in the Aztec token sale — a storage
+   * proof that the sale AuctionHook's `totalPurchased[you] > 0`, against the
+   * anchored L1 block. The hook + slot are pinned in the verifier (set at
+   * deploy), so this can't be forged against another contract; the badge is
+   * binary ("participated"), not the amount. Pass `registerName` to onboard with
+   * it in one tx.
+   */
+  async claimSaleParticipant(
+    provider: Eip1193Provider,
+    onPhase?: (phase: VerifyPhase) => void,
+    registerName?: string,
+  ): Promise<void> {
+    onPhase?.("sign");
+    const binding = await signBinding(provider, this.account.toString());
+    onPhase?.("proof");
+    const block = await this.latestAnchoredBlock();
+    if (block === null) throw new Error(ANCHOR_MISSING);
+    const tok = await buildTokenProof(
+      this.deployment.ethRpcUrl,
+      this.deployment.saleHook as `0x${string}`,
+      binding.address as `0x${string}`,
+      BigInt(this.deployment.saleSlot),
+      1n, // any nonzero purchase counts as participation
+      { anchored: true, blockNumber: block },
+    );
+    if (tok.balance < 1n) {
+      throw new Error("That wallet didn't participate in the Aztec token sale");
+    }
+    const header = await fetchHeaderRlp(this.deployment.ethRpcUrl, block);
+    const verifier = AztecAddress.fromStringUnsafe(this.deployment.verifiers.ethState);
+    onPhase?.("send");
+    await this.submitClaim(
+      this.claimTypeFor("sale"),
+      new Fr(1n), // passthrough participation marker (badge is binary)
       [verifier],
       [
         new Capsule(verifier, PROOF_CAPSULE_SLOT, [...binding.signatureFields, ...tok.accountFields], this.account),

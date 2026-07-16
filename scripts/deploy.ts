@@ -42,16 +42,15 @@ import { runDeployment } from "../lib/aztec-kit/deploy/index.ts";
 import type { Ctx, FeePolicy } from "../lib/aztec-kit/deploy/index.ts";
 import { bridge } from "../lib/aztec-kit/bridging/index.ts";
 import { waitForL1ToL2Message } from "../lib/aztec-kit/bridging/utils.ts";
+import { parseNetwork } from "./cli.ts";
+import { loadOrCreateSecret, getSalt } from "./admin.ts";
 import {
-  parseNetwork,
+  voiceNetwork,
   NETWORK_URLS,
-  L1_DEFAULTS,
   resolveL1Funder,
   bridgeMode,
-  loadOrCreateSecret,
-  getSalt,
   type NetworkName,
-} from "../lib/aztec-kit/testing/index.ts";
+} from "./networks.ts";
 
 /** Address resolver passed to step callbacks. */
 type Resolve = { account: (alias: string) => AztecAddress };
@@ -106,7 +105,7 @@ function feePolicy(network: NetworkName): FeePolicy {
     threshold: 100n * ONE_FEE_JUICE,
     fundAmount: 1000n * ONE_FEE_JUICE,
     l1FunderKey: process.env.L1_FUNDER_KEY as `0x${string}` | undefined,
-    l1RpcUrl: process.env.L1_RPC_URL,
+    l1RpcUrl: voiceNetwork(network).l1.bridgeRpcUrl,
   };
 }
 
@@ -136,6 +135,11 @@ const TOKEN_CLAIM_TYPE = 13n;
 const TOKEN_REWARD = 90n;
 const NFT_CLAIM_TYPE = 14n;
 const NFT_REWARD = 110n;
+// Aztec token-sale participant (19): a pinned storage proof of the sale
+// AuctionHook's `totalPurchased`. The hook + slot are per-network config
+// (scripts/networks.ts) — Sepolia hook `0x00909344…` slot 3, mainnet slot 2.
+const SALE_CLAIM_TYPE = 19n;
+const SALE_REWARD = 120n;
 // SSH-key ownership (15): control of an ecdsa-sha2-nistp256 GitHub SSH key.
 const SSH_CLAIM_TYPE = 15n;
 const SSH_REWARD = 80n;
@@ -167,6 +171,7 @@ export const CLAIM_REGISTRY = [
   { type: ENS_CLAIM_TYPE, name: "ENS name", reward: ENS_REWARD, kind: "ens" },
   { type: TOKEN_CLAIM_TYPE, name: "ERC-20 balance", reward: TOKEN_REWARD, kind: "erc20" },
   { type: NFT_CLAIM_TYPE, name: "NFT holder", reward: NFT_REWARD, kind: "erc721" },
+  { type: SALE_CLAIM_TYPE, name: "Aztec token sale", reward: SALE_REWARD, kind: "sale" },
   { type: SSH_CLAIM_TYPE, name: "GitHub SSH key", reward: SSH_REWARD, kind: "ssh" },
   { type: SSH_ED25519_CLAIM_TYPE, name: "GitHub SSH key (ed25519)", reward: SSH_ED25519_REWARD, kind: "ssh-ed25519" },
   { type: SSH_RSA_CLAIM_TYPE, name: "GitHub SSH key (RSA)", reward: SSH_RSA_REWARD, kind: "ssh-rsa" },
@@ -208,6 +213,7 @@ async function writeAppDeployment(
   ctx: DeployCtx,
 ): Promise<void> {
   const { l1ChainId, rollupVersion } = await ctx.node.getNodeInfo();
+  const net = voiceNetwork(network);
   // The bound L1 anchor, read back from chain (single source of truth).
   let ethAnchor: string | null = null;
   try {
@@ -239,17 +245,17 @@ async function writeAppDeployment(
     },
     /** L1 VoiceAnchor address (trustless state anchor) + an ETH RPC for proofs. */
     ethAnchor,
-    /** ENS registry the EthStateVerifier is bound to (mock on testnet). The
-     * browser reads it to build ENS proofs. */
-    ensRegistry: process.env.ENS_REGISTRY ?? "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e",
-    // Proof RPC — must be ARCHIVE: `eth_getProof` targets the anchored block,
-    // which always lags `latest` (L1→L2 relay delay), so windowed/non-archive
-    // free endpoints (publicnode, 1rpc, tenderly's ~60-block window) reject it
-    // as an archive request. ethpandaops is a free EF-run Sepolia archive node.
-    ethRpcUrl:
-      network === "local"
-        ? "http://localhost:8545"
-        : (process.env.ETH_RPC_URL ?? "https://rpc.sepolia.ethpandaops.io"),
+    /** ENS registry the EthStateVerifier is bound to (mock on Sepolia). The
+     * browser reads it to build ENS proofs. From the per-network config. */
+    ensRegistry: net.ensRegistry,
+    /** Aztec token-sale AuctionHook + its `totalPurchased` storage slot, proven
+     * for the sale-participant claim (per-network config: Sepolia hook slot 3,
+     * mainnet hook slot 2). */
+    saleHook: net.saleHook,
+    saleSlot: net.saleSlot.toString(),
+    /** Proof RPC — must be an ARCHIVE node (eth_getProof targets the anchored
+     * block, which lags `latest`). Per-network config (`l1.proofRpcUrl`). */
+    ethRpcUrl: net.l1.proofRpcUrl,
     config: Object.fromEntries(
       Object.entries(voiceConfig(network)).map(([k, v]) => [k, v.toString()]),
     ),
@@ -282,6 +288,8 @@ async function writeAppDeployment(
 async function main() {
   const network = parseNetwork();
   const nodeUrl = NETWORK_URLS[network];
+  // Per-network public config (L1 backing + sale hook + ENS registry + RPCs).
+  const net = voiceNetwork(network);
   // Pin the org verifier to the current org_jwt circuit. Attested signing keys:
   // the local OIDC stub's key on local networks, Google's live JWKS elsewhere.
   const orgVkHash = Fr.fromString(await getOrgCircuitVkHash());
@@ -562,11 +570,10 @@ async function main() {
         deployer: (resolve) => resolve.account("admin"),
         initializerArgs: (resolve) => [
           resolve.account("admin"),
-          // Canonical ENS registry by default; override with ENS_REGISTRY to
-          // point at a controllable mock (real `.eth` names are NameWrapper-owned
-          // so they don't satisfy `records[node].owner == you`). See
-          // scripts/provision_sepolia.ts.
-          Fr.fromString(process.env.ENS_REGISTRY ?? "0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e"),
+          // ENS registry from the per-network config (canonical on mainnet L1, a
+          // controllable mock on Sepolia — real `.eth` names are NameWrapper-owned
+          // so they don't satisfy `records[node].owner == you`).
+          Fr.fromString(net.ensRegistry),
         ],
         salt: new Fr(0x0803n),
         mode: "publish",
@@ -643,6 +650,48 @@ async function main() {
           },
         ]),
       ),
+      // Aztec token-sale participant (19): pin the AuctionHook + slot on the
+      // verifier (init-once), then register the claim type on Voice.
+      saleConfig: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["ethStateVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("ethStateVerifier")
+              .methods.get_sale_hook()
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("ethStateVerifier")
+            .methods.set_sale_config(Fr.fromString(net.saleHook), new Fr(BigInt(net.saleSlot))),
+      },
+      setVerifier_sale: {
+        kind: "action",
+        from: (resolve) => resolve.account("admin"),
+        dependsOn: ["voice", "ethStateVerifier"],
+        done: async (ctx) => {
+          try {
+            await ctx
+              .instance("voice")
+              .methods.get_verifier(SALE_CLAIM_TYPE)
+              .simulate({ from: ctx.account("admin") });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        call: (ctx) =>
+          ctx
+            .instance("voice")
+            .methods.set_verifier(SALE_CLAIM_TYPE, ctx.contract("ethStateVerifier"), SALE_REWARD),
+      },
       // Microsoft 365 workplace verifier: same OrgVerifier contract, second
       // instance pinned to the email_verified-less org_jwt_ms circuit.
       msOrgVerifier: {
@@ -720,8 +769,8 @@ async function main() {
         call: async (ctx) => {
           const anchorAddress = await deployVoiceAnchor({
             node: ctx.node,
-            l1RpcUrl: process.env.L1_RPC_URL ?? L1_DEFAULTS[network].l1RpcUrl,
-            l1ChainId: L1_DEFAULTS[network].l1ChainId,
+            l1RpcUrl: net.l1.bridgeRpcUrl,
+            l1ChainId: net.l1.chainId,
             l1PrivateKey: requireL1Funder(network),
             l2Verifier: ctx.contract("ethStateVerifier"),
           });
@@ -753,7 +802,7 @@ async function main() {
           return events.length > 0;
         },
         call: async (ctx) => {
-          const l1RpcUrl = process.env.L1_RPC_URL ?? L1_DEFAULTS[network].l1RpcUrl;
+          const l1RpcUrl = net.l1.bridgeRpcUrl;
           const { result: portal } = await ctx
             .instance("ethStateVerifier")
             .methods.get_portal()
@@ -766,7 +815,7 @@ async function main() {
           const latest = BigInt(((await res.json()) as { result: string }).result);
           const anchored = await anchorBlock({
             l1RpcUrl,
-            l1ChainId: L1_DEFAULTS[network].l1ChainId,
+            l1ChainId: net.l1.chainId,
             l1PrivateKey: requireL1Funder(network),
             anchorAddress: portal.toString() as `0x${string}`,
             // Margin (not just latest-1): load-balanced RPCs answer
@@ -812,8 +861,8 @@ async function main() {
           const { claim } = await bridge({
             node: ctx.node,
             recipient: voiceAddress,
-            l1RpcUrl: process.env.L1_RPC_URL ?? L1_DEFAULTS[network].l1RpcUrl,
-            l1ChainId: L1_DEFAULTS[network].l1ChainId,
+            l1RpcUrl: net.l1.bridgeRpcUrl,
+            l1ChainId: net.l1.chainId,
             amount: RESERVE_FUND_AMOUNT,
             l1PrivateKey: resolveL1Funder(network),
             mode: bridgeMode(network),

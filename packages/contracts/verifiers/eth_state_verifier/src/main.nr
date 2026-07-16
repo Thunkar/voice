@@ -194,6 +194,12 @@ pub contract EthStateVerifier {
     /// the badge. claim_value is the packed token/collection address.
     global TOKEN_BALANCE_CLAIM_TYPE: Field = 13;
     global NFT_HOLDER_CLAIM_TYPE: Field = 14;
+    /// Aztec token-sale participant: the exact same `mapping(address => uint)`
+    /// storage proof, but the contract + slot are PINNED to the sale auction hook
+    /// (`AztecAuctionHook.totalPurchased`, configured via `set_sale_config` — the
+    /// address differs Sepolia vs mainnet) and the bar is "> 0" (participated).
+    /// claim_value is a passthrough marker; unique_id = the participating address.
+    global SALE_CLAIM_TYPE: Field = 19;
 
     /// keccak256("eth") — second label of the namehash chain.
     global ETH_LABEL_HASH: [u8; 32] = [
@@ -304,6 +310,11 @@ pub contract EthStateVerifier {
         // poseidon2([hash_hi, hash_lo]) -> L1 block number; init-once per
         // anchored blockhash (a hash anchors once, ever).
         anchored_blockhashes: Map<Field, PublicImmutable<Field, Context>, Context>,
+        // Aztec token-sale AuctionHook address (as a Field) + the storage slot of
+        // its `totalPurchased` mapping. Init-once via set_sale_config; the values
+        // differ by chain (Sepolia hook slot 3, mainnet hook slot 2).
+        sale_hook: PublicImmutable<Field, Context>,
+        sale_slot: PublicImmutable<Field, Context>,
     }
 
     #[external("public")]
@@ -320,6 +331,16 @@ pub contract EthStateVerifier {
     fn set_portal(portal: EthAddress) {
         assert(self.storage.admin.read() == self.msg_sender(), "Only admin can set the portal");
         self.storage.portal.initialize(portal);
+    }
+
+    /// Bind the token-sale AuctionHook address + its `totalPurchased` mapping
+    /// slot. Init-once, admin-only: pins which contract a SALE_CLAIM_TYPE proof
+    /// must open, so participation can't be forged against another contract.
+    #[external("public")]
+    fn set_sale_config(hook: Field, slot: Field) {
+        assert(self.storage.admin.read() == self.msg_sender(), "Only admin can set the sale config");
+        self.storage.sale_hook.initialize(hook);
+        self.storage.sale_slot.initialize(slot);
     }
 
     /// Consume a (blockNumber, blockhash) message from the L1 anchor and record
@@ -375,6 +396,13 @@ pub contract EthStateVerifier {
     #[view]
     fn get_portal() -> EthAddress {
         self.storage.portal.read()
+    }
+
+    /// The pinned sale AuctionHook address; reverts while unset (deploy probe).
+    #[external("public")]
+    #[view]
+    fn get_sale_hook() -> Field {
+        self.storage.sale_hook.read()
     }
 
     /// Attest an L1 state root as a trust anchor for balance/ENS proofs.
@@ -565,7 +593,8 @@ pub contract EthStateVerifier {
             // the badge. Fail closed on any other type routed here.
             assert(
                 (claim_type == TOKEN_BALANCE_CLAIM_TYPE)
-                    | (claim_type == NFT_HOLDER_CLAIM_TYPE),
+                    | (claim_type == NFT_HOLDER_CLAIM_TYPE)
+                    | (claim_type == SALE_CLAIM_TYPE),
                 "Unsupported claim type",
             );
             // Account side (token contract + signature + root) at slot 1;
@@ -673,17 +702,28 @@ pub contract EthStateVerifier {
                     balance = balance * 256 + (stor.value_slot.value[i] as Field);
                 }
             }
-            assert(
-                (balance as u128) >= (stor.threshold as u128),
-                "Balance below claimed threshold",
-            );
-
-            // The badge IS the token/collection address (bound by the account
-            // proof), so the public claim can't misname which asset was proven.
+            // The proven contract address, bound by the account proof.
             let token_field = crate::bytes20_to_field(acct.account.address);
-            assert(claim_value == token_field, "Claim value is not the proven token");
 
-            [claim_type, claim_value, address]
+            if claim_type == SALE_CLAIM_TYPE {
+                // Token-sale participant: pin the contract + slot to the sale hook
+                // config (so this can't be forged against another contract) and
+                // require any nonzero purchase. claim_value is a passthrough
+                // marker; the address is the per-participant nullifier.
+                assert(token_field == self.storage.sale_hook.read(), "Not the sale hook contract");
+                assert(stor.mapping_slot == self.storage.sale_slot.read(), "Wrong sale storage slot");
+                assert((balance as u128) >= 1, "Address did not participate in the sale");
+                [SALE_CLAIM_TYPE, claim_value, address]
+            } else {
+                assert(
+                    (balance as u128) >= (stor.threshold as u128),
+                    "Balance below claimed threshold",
+                );
+                // The badge IS the token/collection address (bound by the account
+                // proof), so the public claim can't misname which asset was proven.
+                assert(claim_value == token_field, "Claim value is not the proven token");
+                [claim_type, claim_value, address]
+            }
           }
         } else {
             // ── ENS ownership: two-level proof (registry account → owner slot).

@@ -15,7 +15,7 @@ import { deriveKeys } from "@aztec/aztec.js/keys";
 import { getContractInstanceFromInstantiationParams } from "@aztec/stdlib/contract";
 import type { AztecAddress } from "@aztec/aztec.js/addresses";
 
-import { setupLocalNetwork, type LocalNetwork } from "../../lib/aztec-kit/testing/index.ts";
+import { setupLocalNetwork, type LocalNetwork } from "@aztec/aztec/testing";
 import { VoiceContract, VoiceContractArtifact } from "../../packages/contracts/artifacts/Voice.ts";
 import {
   MockVerifierContract,

@@ -101,7 +101,7 @@ export class EthStateVerifierContract extends ContractBase {
   }
   
 
-  public static get storage(): ContractStorageLayout<'admin' | 'ens_registry' | 'attested_roots' | 'portal' | 'anchored_blockhashes'> {
+  public static get storage(): ContractStorageLayout<'admin' | 'ens_registry' | 'attested_roots' | 'portal' | 'anchored_blockhashes' | 'sale_hook' | 'sale_slot'> {
       return {
         admin: {
       slot: new Fr(1n),
@@ -117,8 +117,14 @@ portal: {
     },
 anchored_blockhashes: {
       slot: new Fr(8n),
+    },
+sale_hook: {
+      slot: new Fr(9n),
+    },
+sale_slot: {
+      slot: new Fr(11n),
     }
-      } as ContractStorageLayout<'admin' | 'ens_registry' | 'attested_roots' | 'portal' | 'anchored_blockhashes'>;
+      } as ContractStorageLayout<'admin' | 'ens_registry' | 'attested_roots' | 'portal' | 'anchored_blockhashes' | 'sale_hook' | 'sale_slot'>;
     }
     
 
@@ -140,6 +146,9 @@ anchored_blockhashes: {
     /** get_portal() */
     get_portal: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
+    /** get_sale_hook() */
+    get_sale_hook: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
     /** has_state_root(root: array) */
     has_state_root: ((root: (bigint | number)[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
@@ -151,6 +160,9 @@ anchored_blockhashes: {
 
     /** set_portal(portal: struct) */
     set_portal: ((portal: EthAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** set_sale_config(hook: field, slot: field) */
+    set_sale_config: ((hook: FieldLike, slot: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** sync_state(scope: struct) */
     sync_state: ((scope: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

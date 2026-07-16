@@ -20,10 +20,7 @@ import { getPublicEvents } from "@aztec/aztec.js/events";
 import { poseidon2Hash } from "@aztec/foundation/crypto/poseidon";
 import type { AztecAddress } from "@aztec/aztec.js/addresses";
 
-import {
-  setupLocalNetwork,
-  type LocalNetwork,
-} from "../../lib/aztec-kit/testing/index.ts";
+import { setupLocalNetwork, type LocalNetwork } from "@aztec/aztec/testing";
 import {
   VoiceContract,
   VoiceContractArtifact,

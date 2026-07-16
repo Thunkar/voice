@@ -6,9 +6,12 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
 
 ## Toolchain
 
-- Aztec `5.0.0-rc.2` everywhere: `.aztecrc` (root + packages/contracts — the
+- Aztec `5.0.1` everywhere: `.aztecrc` (root + packages/contracts — the
   duplicate is a known aztec-up cwd workaround), all `@aztec/*` npm deps, all
-  Nargo `tag`s. Bump with `npm run update -- --version <v>` (when ported).
+  aztec-nr Nargo `tag`s (`AztecProtocol/aztec-packages` only; other Noir libs
+  keep their own tags). No `npm run update` script yet — bump by hand
+  (`.aztecrc` ×2, the `"vX"` @aztec deps in the 3 package.json, the aztec-nr
+  Nargo tags), then `npm install` + `npm run build:contracts`.
 - Node 24, npm workspaces. `lib/aztec-kit` is vendored verbatim (no
   package.json; wired via relative imports + root tsconfig `include`).
 
@@ -77,7 +80,11 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   local-only, surfaced as "soon"), 3 Google org, 4 Microsoft org (both reveal
   the employer *domain*), 6 ETH address, 7 ETH balance, 8 ENS name, 13 ERC-20
   balance, 14 ERC-721 holder (both one balanceOf storage proof in
-  EthStateVerifier), 15/16/18 GitHub SSH key (one "github.com/<user>" badge over
+  EthStateVerifier), 19 Aztec token-sale participant (same EthStateVerifier
+  storage-proof but the contract+slot are PINNED via `set_sale_config` to the
+  sale AuctionHook's `totalPurchased` mapping — Sepolia hook `0x00909344…` slot
+  3 / mainnet hook `0x2DD6e0…` slot 2; proves `> 0`, binary badge), 15/16/18
+  GitHub SSH key (one "github.com/<user>" badge over
   three self-sovereign SSHSIG verifiers: 15 = ecdsa-sha2-nistp256, 16 =
   ssh-ed25519, 18 = ssh-rsa 3072-bit — separate contracts because ACIR compiles
   all `if` branches; the app routes by the pasted key type), 17 supporter (a

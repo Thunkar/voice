@@ -32,6 +32,7 @@ export interface ClaimActions {
     kind: "erc20" | "erc721",
   ) => void;
   onSsh: (armoredSig: string, username: string) => void;
+  onSale: (provider: Eip1193Provider) => void;
 }
 
 /** One wallet-picking flow shared by every ETH-wallet row. `pick` runs `use`
@@ -303,6 +304,17 @@ export function Claims({
           </span>
         );
       }
+      case "sale":
+        return (
+          <button
+            className={css.button}
+            disabled={rowDisabled}
+            data-testid="claim-sale-button"
+            onClick={() => withWallet(actions.onSale)}
+          >
+            Connect wallet
+          </button>
+        );
       case "supporter":
         return null; // earned by topping up, never listed here (filtered above)
     }
@@ -374,6 +386,8 @@ function claimIcon(info: ClaimInfo): string {
     case "ssh-ed25519":
     case "ssh-rsa":
       return "🔑";
+    case "sale":
+      return "🎟";
     case "supporter":
       return "🎗";
     case "mock":
