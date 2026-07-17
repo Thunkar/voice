@@ -299,16 +299,21 @@ describe("Trustless anchored root", () => {
   let ethAddr: `0x${string}`;
   let carol: AztecAddress;
 
-  async function anchoredClaimParts(user: AztecAddress, blockNumber: bigint) {
+  async function anchoredClaimParts(user: AztecAddress, proofBlock: bigint) {
     const ethAccount = privateKeyToAccount(ethKey);
     const message = `Voice binds ${user.toString()}`;
     const signature = await ethAccount.signMessage({ message });
     const publicKey = await recoverPublicKey({ hash: hashMessage(message), signature });
     const proof = await fetchAccountProof(network.l1RpcUrl, ethAddr, {
       anchored: true,
-      blockNumber,
+      blockNumber: proofBlock,
     });
-    const header = await fetchHeaderRlp(network.l1RpcUrl, blockNumber);
+    // Anchor (and prove against) the block whose stateRoot the proof actually
+    // roots at — `proofBlock` on a spec-compliant node, `proofBlock + 1` on anvil
+    // (see fetchAccountProof). Taking the header of that block keeps the
+    // in-circuit header stateRoot, the hints state root, and the proof nodes all
+    // consistent on every backend.
+    const header = await fetchHeaderRlp(network.l1RpcUrl, proof.anchorBlockNumber);
     const blob = [
       ...hexToFields(publicKey.slice(4, 68)),
       ...hexToFields("0x" + publicKey.slice(68, 132)),
@@ -318,6 +323,7 @@ describe("Trustless anchored root", () => {
     return {
       proof,
       header,
+      anchorBlockNumber: proof.anchorBlockNumber,
       capsules: [
         new Capsule(verifier.address, CAPSULE_SLOT, blob, user),
         new Capsule(verifier.address, HEADER_CAPSULE_SLOT, headerCapsuleFields(header.header), user),
@@ -344,28 +350,6 @@ describe("Trustless anchored root", () => {
     });
     await verifier.methods.set_portal(EthAddress.fromString(anchorAddress)).send({ from: admin });
 
-    // Anchor a settled block (≤ latest-1: blockhash(n) needs n < current).
-    const latest = BigInt((await rpc("eth_blockNumber", [])) as string);
-    const target = latest - 1n;
-    const anchored = await anchorBlock({
-      l1RpcUrl: network.l1RpcUrl,
-      l1ChainId: network.l1ChainId,
-      l1PrivateKey: LOCAL_L1_FUNDER_KEY as `0x${string}`,
-      anchorAddress,
-      blockNumber: target,
-    });
-
-    await waitForAnchorMessage(anchored.messageHash);
-
-    // Permissionless relay: consume the message into the anchored map.
-    await verifier.methods
-      .anchor_root(new Fr(anchored.blockNumber), anchored.hashHi, anchored.hashLo, new Fr(anchored.messageIndex))
-      .send({ from: admin });
-    const { result: anchoredNumber } = await verifier.methods
-      .get_anchored_block(anchored.hashHi, anchored.hashLo)
-      .simulate({ from: admin });
-    expect(BigInt(anchoredNumber.toString())).toBe(target);
-
     // A fresh unfunded user claims against the anchored header.
     const secret = Fr.random();
     const account = await wallet.createSchnorrInitializerlessAccount(
@@ -380,8 +364,34 @@ describe("Trustless anchored root", () => {
       additionalScopes: [carol, voice.address],
     });
 
-    const { header, capsules } = await anchoredClaimParts(carol, target);
+    // Build the claim against a settled block. The account proof determines WHICH
+    // block must be anchored — the one whose stateRoot it roots at (proofBlock on
+    // a spec-compliant node, proofBlock+1 on anvil) — so fetch it first, then
+    // anchor exactly that block. `latest - 2` leaves headroom for the +1 offset.
+    const latest = BigInt((await rpc("eth_blockNumber", [])) as string);
+    const { header, capsules, anchorBlockNumber } = await anchoredClaimParts(carol, latest - 2n);
+
+    // blockhash(n) needs n < current; anchorBlockNumber ≤ latest-1 < current.
+    const anchored = await anchorBlock({
+      l1RpcUrl: network.l1RpcUrl,
+      l1ChainId: network.l1ChainId,
+      l1PrivateKey: LOCAL_L1_FUNDER_KEY as `0x${string}`,
+      anchorAddress,
+      blockNumber: anchorBlockNumber,
+    });
     expect(header.blockHash).toBe(anchored.blockHash);
+
+    await waitForAnchorMessage(anchored.messageHash);
+
+    // Permissionless relay: consume the message into the anchored map.
+    await verifier.methods
+      .anchor_root(new Fr(anchored.blockNumber), anchored.hashHi, anchored.hashLo, new Fr(anchored.messageIndex))
+      .send({ from: admin });
+    const { result: anchoredNumber } = await verifier.methods
+      .get_anchored_block(anchored.hashHi, anchored.hashLo)
+      .simulate({ from: admin });
+    expect(BigInt(anchoredNumber.toString())).toBe(anchorBlockNumber);
+
     await voice.methods.claim(carol, BALANCE_CLAIM_TYPE, new Fr(100n), 0n).send({
       from: NO_FROM,
       sendMessagesAs: carol,
@@ -432,11 +442,20 @@ describe("Trustless anchored root", () => {
       return a;
     };
 
+    // Anchor two distinct blocks UP FRONT, so the two relays below run
+    // back-to-back with no time warp between them. freshAnchor's L1-finalization
+    // loop advances L1/L2 time by a variable, sometimes large amount; if that ran
+    // BETWEEN the relays it could cross a rate-limit epoch boundary
+    // (epoch = anchor-header timestamp / ANCHOR_EPOCH_SECS), making slot 0 fresh
+    // again and defeating the collision this test asserts.
     await rpc("evm_mine", []);
     const target = BigInt((await rpc("eth_blockNumber", [])) as string) - 1n;
     const a1 = await freshAnchor(target);
+    await rpc("evm_mine", []);
+    const target2 = BigInt((await rpc("eth_blockNumber", [])) as string) - 1n;
+    const a2 = await freshAnchor(target2);
 
-    // Relay with slot 0: Voice sponsors it, carol gets the 50 dB bounty…
+    // Relay a1 with slot 0: Voice sponsors it, carol gets the 50 dB bounty…
     const before = await balOf();
     await voice.methods
       .reward_anchor(carol, 0, new Fr(a1.blockNumber), a1.hashHi, a1.hashLo, new Fr(a1.messageIndex))
@@ -448,13 +467,11 @@ describe("Trustless anchored root", () => {
       .simulate({ from: carol });
     expect(BigInt(anchoredNum.toString())).toBe(target);
 
-    // Rate limit: reusing slot 0 — even for a fresh, perfectly valid anchor of a
-    // DIFFERENT block — collides on the per-(pseudonym,epoch,slot) nullifier and
-    // is dropped. A pseudonym can farm at most ANCHOR_RATE_LIMIT sponsored
-    // bounties per epoch (slots 0..N-1); the N+1th always reuses a spent slot.
-    await rpc("evm_mine", []);
-    const target2 = BigInt((await rpc("eth_blockNumber", [])) as string) - 1n;
-    const a2 = await freshAnchor(target2);
+    // Rate limit: reusing slot 0 in the SAME epoch — even for a2, a fresh,
+    // perfectly valid anchor of a DIFFERENT block — collides on the
+    // per-(pseudonym,epoch,slot) nullifier and is dropped. A pseudonym can farm at
+    // most ANCHOR_RATE_LIMIT sponsored bounties per epoch (slots 0..N-1); the
+    // N+1th always reuses a spent slot.
     await expect(
       voice.methods
         .reward_anchor(carol, 0, new Fr(a2.blockNumber), a2.hashHi, a2.hashLo, new Fr(a2.messageIndex))

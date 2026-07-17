@@ -135,6 +135,10 @@ export interface AccountProofData {
   stateRoot: bigint[]; // 4 limbs
   blockNumber: bigint;
   blockHash: `0x${string}`;
+  /** The block whose header carries `stateRoot` — the block an anchored proof
+   * must anchor. Equals `blockNumber` on spec-compliant nodes; `blockNumber + 1`
+   * on anvil, whose historical eth_getProof roots one block ahead of the header. */
+  anchorBlockNumber: bigint;
   /** Flattened fields for the capsule, in BalanceClaimHints order (after sig) —
    * state_root ‖ anchored ‖ account ‖ node_length (no node arrays; those ride
    * per-index capsules built from `accountNodes` via `nodeCapsules`). */
@@ -175,7 +179,26 @@ export async function fetchAccountProof(
 
   const nonce = toBytesAndLen(BigInt(proof.nonce));
   const balance = toBytesAndLen(proof.balance);
-  const stateRoot = bytesToU64s(toBytes(block.stateRoot));
+
+  // The trie root is the hash of the proof's root node — derive `stateRoot` from
+  // the proof itself, not `block.stateRoot`, so it always matches the returned
+  // `accountNodes`. On a spec-compliant node they're identical; anvil's HISTORICAL
+  // eth_getProof, however, returns a proof rooted at block N+1's state root (its
+  // per-block state bookkeeping is shifted by one), so `block.stateRoot` would
+  // desync the in-circuit root check. `anchorBlockNumber` is the block whose
+  // header actually carries this root — the block an anchored proof must anchor.
+  const rootHash = keccak256(proof.accountProof[0]);
+  let anchorBlockNumber = block.number;
+  if (rootHash !== block.stateRoot) {
+    const next = await client.getBlock({ blockNumber: block.number + 1n });
+    if (next.stateRoot !== rootHash) {
+      throw new Error(
+        `Account proof root ${rootHash} matches neither block ${block.number} nor ${next.number} stateRoot`,
+      );
+    }
+    anchorBlockNumber = next.number;
+  }
+  const stateRoot = bytesToU64s(toBytes(rootHash));
 
   const fields: (bigint | number | boolean)[] = [
     ...stateRoot,
@@ -195,6 +218,7 @@ export async function fetchAccountProof(
     stateRoot,
     blockNumber: block.number,
     blockHash: block.hash,
+    anchorBlockNumber,
     proofFields: fields.map((f) =>
       new Fr(typeof f === "boolean" ? (f ? 1n : 0n) : BigInt(f)),
     ),
