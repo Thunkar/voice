@@ -36,6 +36,7 @@ export type ClaimKind =
   | "ssh-ed25519"
   | "ssh-rsa"
   | "sale"
+  | "zkpassport"
   | "supporter";
 
 export interface ClaimInfo {
@@ -47,7 +48,11 @@ export interface ClaimInfo {
   provider?: OidcProviderName;
   /** For oidc claims: the proof circuit to run in the browser. */
   circuit?: OidcCircuit;
+  /** For zkpassport claims: which passport query drives it. */
+  query?: ZkPassportQuery;
 }
+
+export type ZkPassportQuery = "age" | "nationality";
 
 export interface Deployment {
   network: string;
@@ -63,6 +68,19 @@ export interface Deployment {
     ssh: string;
     sshEd25519: string;
     sshRsa: string;
+    /** Present once the deploy wires the zkPassport verifier. */
+    zkpassport?: string;
+  };
+  /** zkPassport SDK config for the country/age claims (present when wired). */
+  zkPassport?: {
+    /** Dashboard-registered domain (allowed origin). */
+    domain: string;
+    /** Dashboard project id. */
+    projectID?: string;
+    /** Nullifier scope — must match what the verifier pins. */
+    scope: string;
+    /** true = ZKR mock passports (non-mainnet), false = real passports. */
+    devMode: boolean;
   };
   /** L1 VoiceAnchor address (trustless state anchor), if bound. */
   ethAnchor: string | null;

@@ -17,16 +17,50 @@ import { createEthereumChain } from "@aztec/ethereum/chain";
 import { createExtendedL1Client } from "@aztec/ethereum/client";
 import { computeSecretHash } from "@aztec/stdlib/hash";
 import { Fr } from "@aztec/foundation/curves/bn254";
-import type { Hex } from "viem";
+import { parseEventLogs, type Hex } from "viem";
 
 export const ANCHOR_SECRET = new Fr(1n);
 
-const artifact = JSON.parse(
-  readFileSync(
-    join(import.meta.dirname, "..", "packages", "l1", "artifacts", "VoiceAnchor.json"),
-    "utf8",
-  ),
-) as { abi: unknown[]; bytecode: Hex };
+// The Aztec Inbox's message event. The leaf `hash` + `index` here are the GROUND
+// TRUTH for the L1→L2 message; we must NOT use the values returned by
+// `simulateContract`, because the Inbox leaf incorporates the global message
+// index, so a concurrent insert (e.g. another anchor tx from the same run) between
+// simulate and execute makes the simulated hash stale — the message then never
+// "arrives" when we wait on that wrong hash. Reading the event off the receipt is
+// race-proof.
+const MESSAGE_SENT_EVENT = {
+  type: "event",
+  name: "MessageSent",
+  anonymous: false,
+  inputs: [
+    { name: "checkpointNumber", type: "uint256", indexed: true },
+    { name: "index", type: "uint256", indexed: false },
+    { name: "hash", type: "bytes32", indexed: true },
+    { name: "rollingHash", type: "bytes16", indexed: false },
+  ],
+} as const;
+
+/** Extract the real (hash, index) of the L1→L2 message from an anchor tx receipt. */
+function messageFromReceipt(logs: readonly unknown[]): { hash: Fr; index: bigint } {
+  const sent = parseEventLogs({ abi: [MESSAGE_SENT_EVENT], eventName: "MessageSent", logs: logs as never });
+  if (sent.length === 0) {
+    throw new Error("anchor tx emitted no Inbox MessageSent event — did it revert or hit the wrong Inbox?");
+  }
+  const { hash, index } = sent[0].args as unknown as { hash: Hex; index: bigint };
+  return { hash: Fr.fromString(hash), index };
+}
+
+const l1Artifact = (name: string) =>
+  JSON.parse(
+    readFileSync(
+      join(import.meta.dirname, "..", "packages", "l1", "artifacts", `${name}.json`),
+      "utf8",
+    ),
+  ) as { abi: unknown[]; bytecode: Hex };
+
+const artifact = l1Artifact("VoiceAnchor");
+const registryAnchorArtifact = l1Artifact("RegistryAnchor");
+const mockRootRegistryArtifact = l1Artifact("MockRootRegistry");
 
 function l1Client(l1RpcUrl: string, l1ChainId: number, privateKey: Hex) {
   const chain = createEthereumChain([l1RpcUrl], l1ChainId);
@@ -99,16 +133,130 @@ export async function anchorBlock(params: {
     account: client.account,
   });
   const txHash = await client.writeContract(request as never);
-  await client.waitForTransactionReceipt({ hash: txHash });
+  const receipt = await client.waitForTransactionReceipt({ hash: txHash });
+  if (receipt.status !== "success") throw new Error(`anchor tx ${txHash} reverted`);
 
-  const [blockHash, messageHash, messageIndex] = result as unknown as [Hex, Hex, bigint];
+  // blockHash is deterministic (blockhash(n)); the message hash/index come from
+  // the receipt event (simulate's values are index-stale under concurrency).
+  const [blockHash] = result as unknown as [Hex];
+  const { hash: messageHash, index: messageIndex } = messageFromReceipt(receipt.logs);
   const { hi, lo } = splitHash32(blockHash);
   return {
     blockNumber: params.blockNumber,
     blockHash,
     hashHi: hi,
     hashLo: lo,
-    messageHash: Fr.fromString(messageHash),
+    messageHash,
+    messageIndex,
+  };
+}
+
+// ── RegistryAnchor: the trustless anchor for zkPassport's registry roots ─────
+// Same L1->L2 pattern as VoiceAnchor, but the recipient is a call parameter
+// (so the anchor's address doesn't depend on the L2 verifier's — no admin
+// set_portal needed). On local/testnet a MockRootRegistry stands in for
+// zkPassport's Ethereum RootRegistry.
+
+const CERTIFICATE_REGISTRY_ID = ("0x" + (1n).toString(16).padStart(64, "0")) as Hex;
+const CIRCUIT_REGISTRY_ID = ("0x" + (2n).toString(16).padStart(64, "0")) as Hex;
+
+/** Deploy a MockRootRegistry (local/testnet) and seed the certificate (id 1) +
+ *  circuit (id 2) roots — use the roots the fixture proof carries. */
+export async function deployMockRootRegistry(params: {
+  l1RpcUrl: string;
+  l1ChainId: number;
+  l1PrivateKey: Hex;
+  certRoot: Hex;
+  circuitRoot: Hex;
+}): Promise<Hex> {
+  const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
+  const hash = await client.deployContract({
+    abi: mockRootRegistryArtifact.abi as never,
+    bytecode: mockRootRegistryArtifact.bytecode,
+    args: [] as never,
+  });
+  const receipt = await client.waitForTransactionReceipt({ hash });
+  if (!receipt.contractAddress) throw new Error("MockRootRegistry deploy produced no address");
+  const registry = receipt.contractAddress;
+  for (const [id, root] of [
+    [CERTIFICATE_REGISTRY_ID, params.certRoot],
+    [CIRCUIT_REGISTRY_ID, params.circuitRoot],
+  ] as const) {
+    const { request } = await client.simulateContract({
+      address: registry,
+      abi: mockRootRegistryArtifact.abi as never,
+      functionName: "setRoot" as never,
+      args: [id, root] as never,
+      account: client.account,
+    });
+    const tx = await client.writeContract(request as never);
+    await client.waitForTransactionReceipt({ hash: tx });
+  }
+  return registry;
+}
+
+/** Deploy RegistryAnchor pointed at a RootRegistry (mock or the real one). */
+export async function deployRegistryAnchor(params: {
+  node: AztecNode;
+  l1RpcUrl: string;
+  l1ChainId: number;
+  l1PrivateKey: Hex;
+  rootRegistry: Hex;
+}): Promise<Hex> {
+  const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
+  const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
+  const hash = await client.deployContract({
+    abi: registryAnchorArtifact.abi as never,
+    bytecode: registryAnchorArtifact.bytecode,
+    args: [
+      l1ContractAddresses.inboxAddress.toString(),
+      params.rootRegistry,
+      BigInt(rollupVersion.toString()),
+    ] as never,
+  });
+  const receipt = await client.waitForTransactionReceipt({ hash });
+  if (!receipt.contractAddress) throw new Error("RegistryAnchor deploy produced no address");
+  return receipt.contractAddress;
+}
+
+export interface AnchoredRoots {
+  certRoot: Fr;
+  circuitRoot: Fr;
+  messageHash: Fr;
+  messageIndex: bigint;
+}
+
+/** Read the current registry roots on L1 and post them to `l2Recipient` (the
+ *  ZkPassportVerifier) as an L1->L2 message. Permissionless. */
+export async function anchorRoots(params: {
+  l1RpcUrl: string;
+  l1ChainId: number;
+  l1PrivateKey: Hex;
+  anchorAddress: Hex;
+  /** The L2 ZkPassportVerifier that will consume the message. */
+  l2Recipient: { toString(): string };
+}): Promise<AnchoredRoots> {
+  const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
+  const secretHash = await computeSecretHash(ANCHOR_SECRET);
+  const { result, request } = await client.simulateContract({
+    address: params.anchorAddress,
+    abi: registryAnchorArtifact.abi as never,
+    functionName: "anchorRoots" as never,
+    args: [params.l2Recipient.toString(), secretHash.toString()] as never,
+    account: client.account,
+  });
+  const txHash = await client.writeContract(request as never);
+  const receipt = await client.waitForTransactionReceipt({ hash: txHash });
+  if (receipt.status !== "success") throw new Error(`anchorRoots tx ${txHash} reverted`);
+
+  // Roots are deterministic contract returns; the message hash/index come from
+  // the receipt event (simulate's values are index-stale under concurrency).
+  const [certRoot, circuitRoot] = result as unknown as [Hex, Hex];
+  const { hash: messageHash, index: messageIndex } = messageFromReceipt(receipt.logs);
+  return {
+    certRoot: Fr.fromString(certRoot),
+    circuitRoot: Fr.fromString(circuitRoot),
+    messageHash,
     messageIndex,
   };
 }

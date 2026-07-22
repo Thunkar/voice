@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { QRCodeSVG } from "qrcode.react";
 import { Fr } from "@aztec/aztec.js/fields";
 
 import { loadDeployments } from "./aztec/deployment.ts";
@@ -128,6 +129,8 @@ export default function App() {
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [topupPhase, setTopupPhase] = useState<VerifyPhase | null>(null);
   const [topupError, setTopupError] = useState<string | null>(null);
+  // The ZKPassport request link — shown as a QR to scan with the phone app.
+  const [zkpUrl, setZkpUrl] = useState<string | null>(null);
   const [authorFilter, setAuthorFilter] = useState<bigint | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   // Operator dashboard, reachable at #admin.
@@ -270,15 +273,19 @@ export default function App() {
       } finally {
         setVerifyPhase(null);
         setVerifyType(null);
+        setZkpUrl(null); // dismiss the ZKPassport QR when the flow ends
       }
     },
     [client, refresh],
   );
 
   const claimTypeOf = useCallback(
-    (kind: string, provider?: OidcProviderName) =>
+    (kind: string, provider?: OidcProviderName, query?: string) =>
       deployment?.claims.find(
-        (c) => c.kind === kind && (provider === undefined || c.provider === provider),
+        (c) =>
+          c.kind === kind &&
+          (provider === undefined || c.provider === provider) &&
+          (query === undefined || c.query === query),
       )?.type ?? null,
     [deployment],
   );
@@ -316,6 +323,10 @@ export default function App() {
       onSale: (provider) =>
         void runClaim(claimTypeOf("sale"), "Register 🎟", `@${name}`, (onPhase) =>
           client!.claimSaleParticipant(provider, onPhase, name),
+        ),
+      onZkPassport: (query) =>
+        void runClaim(claimTypeOf("zkpassport", undefined, query), "Register", `@${name}`, (onPhase) =>
+          client!.registerWithZkPassport(name, query, setZkpUrl, onPhase),
         ),
     }),
     [client, runClaim, claimTypeOf],
@@ -399,8 +410,49 @@ export default function App() {
     );
   }
 
+  const zkpModal =
+    zkpUrl !== null ? (
+      <div
+        role="dialog"
+        aria-modal="true"
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 1000,
+          background: "rgba(0,0,0,0.65)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        <div
+          style={{
+            background: "#fff",
+            color: "#111",
+            padding: 24,
+            borderRadius: 12,
+            maxWidth: 340,
+            textAlign: "center",
+          }}
+        >
+          <h3 style={{ margin: "0 0 12px" }}>Scan with the ZKPassport app</h3>
+          <div style={{ background: "#fff", padding: 8, display: "inline-block", borderRadius: 8 }}>
+            <QRCodeSVG value={zkpUrl} size={232} />
+          </div>
+          <p style={{ fontSize: 13, opacity: 0.7, margin: "12px 0 0" }}>
+            Open ZKPassport on your phone and scan this — or{" "}
+            <a href={zkpUrl}>tap here</a> if this is that device.
+          </p>
+          <button style={{ marginTop: 16 }} onClick={() => setZkpUrl(null)}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   return (
     <div className={css.shell}>
+      {zkpModal}
       <Header
         network={deployment.network}
         networks={deployments.map((d) => d.network)}
@@ -551,6 +603,13 @@ export default function App() {
                   onSale: (provider) =>
                     void runClaim(claimTypeOf("sale"), "Verify 🎟", "token sale", (onPhase) =>
                       client.claimSaleParticipant(provider, onPhase),
+                    ),
+                  onZkPassport: (query) =>
+                    void runClaim(
+                      claimTypeOf("zkpassport", undefined, query),
+                      query === "age" ? "Verify 🔞" : "Verify 📍",
+                      query === "age" ? "18 or older" : "nationality",
+                      (onPhase) => client.verifyZkPassport(query, setZkpUrl, onPhase),
                     ),
                 }}
               />

@@ -59,3 +59,17 @@ contract MockEnsRegistry {
         records[node] = owner;
     }
 }
+
+/// Mock zkPassport RootRegistry for local/testnet. The public `latestRoot`
+/// mapping auto-generates a `latestRoot(bytes32) returns (bytes32)` getter whose
+/// selector (0xc3bc16e8) matches the real RootRegistry, so RegistryAnchor reads
+/// it identically. Seed it with the mock-passport fixture's certificate (id 1)
+/// and circuit (id 2) roots at deploy, so the trustless anchor path works
+/// end-to-end against mock ("ZKR") passports without the real Ethereum registry.
+contract MockRootRegistry {
+    mapping(bytes32 => bytes32) public latestRoot; // registryId => root
+
+    function setRoot(bytes32 registryId, bytes32 root) external {
+        latestRoot[registryId] = root;
+    }
+}

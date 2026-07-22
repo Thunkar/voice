@@ -20,12 +20,14 @@ test-results/
 playwright-report/
 .aztec-data/
 
-# local secrets / env
+# local secrets / env (per-network files too; keep the committed examples)
 .env
-.env.local
+.env.*
+!.env.example
 
 # editor / os
 .DS_Store
 *.log
 .tsbuildinfo
 scripts/.sepolia-mocks.json
+scripts/.zkpassport-anchor.*.json

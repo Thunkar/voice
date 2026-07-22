@@ -32,8 +32,12 @@ import {
   SSH_NAMESPACE,
 } from "@voice/contracts/ssh";
 import { sha256 } from "viem";
-import type { ClaimInfo, Deployment, OidcProviderName } from "./deployment.ts";
+import type { ClaimInfo, Deployment, OidcProviderName, ZkPassportQuery } from "./deployment.ts";
 import { startSignIn, proveOidcClaim, type OrgClaimPhase } from "./org_claim.ts";
+// Lazy-loaded (below) so the heavy @zkpassport SDK stays out of the eager
+// bundle/dev graph — only pulled when a passport claim actually runs.
+import type { ZkPassportPhase, ZkPassportProof } from "./zkpassport_claim.ts";
+const loadZkPassportClaim = () => import("./zkpassport_claim.ts");
 import {
   buildBalanceProof,
   signBinding,
@@ -63,8 +67,13 @@ const loadEthStateVerifierContract = () => import("@voice/contracts/EthStateVeri
 const loadSshVerifierContract = () => import("@voice/contracts/SshVerifier");
 const loadSshEd25519VerifierContract = () => import("@voice/contracts/SshEd25519Verifier");
 const loadSshRsaVerifierContract = () => import("@voice/contracts/SshRsaVerifier");
+const loadZkPassportVerifierContract = () => import("@voice/contracts/ZkPassportVerifier");
 
 const PROOF_CAPSULE_SLOT = new Fr(1n); // BalanceClaimHints (also token account side)
+// zkPassport disclose preimage (mask + disclosed MRZ bytes), country claim only.
+// Slot numbers are per-verifier-contract, so reusing 2 here (vs ENS's slot 2 on
+// a different contract) is fine.
+const ZKP_DISCLOSE_SLOT = new Fr(2n);
 const ENS_ACCOUNT_CAPSULE_SLOT = new Fr(2n);
 const ENS_STORAGE_CAPSULE_SLOT = new Fr(3n);
 const HEADER_CAPSULE_SLOT = new Fr(4n);
@@ -135,7 +144,12 @@ export interface Profile {
   orgClaim: { type: bigint; value: bigint; domain: string } | null;
 }
 
-export type VerifyPhase = "signin" | OrgClaimPhase | EthClaimPhase | TopupPhase;
+export type VerifyPhase =
+  | "signin"
+  | OrgClaimPhase
+  | EthClaimPhase
+  | TopupPhase
+  | ZkPassportPhase;
 
 const ACCOUNT_KEY = "voice:account";
 const UPVOTES_KEY = "voice:upvoted";
@@ -318,6 +332,7 @@ export class VoiceClient {
     const { SshVerifierContractArtifact } = await loadSshVerifierContract();
     const { SshEd25519VerifierContractArtifact } = await loadSshEd25519VerifierContract();
     const { SshRsaVerifierContractArtifact } = await loadSshRsaVerifierContract();
+    const { ZkPassportVerifierContractArtifact } = await loadZkPassportVerifierContract();
     // Every OIDC provider shares the OrgVerifier artifact (one instance each);
     // the ETH + SSH verifiers have their own. Drive the list off the registry so
     // widening providers needs no change here.
@@ -333,6 +348,10 @@ export class VoiceClient {
       [deployment.verifiers.ssh, SshVerifierContractArtifact],
       [deployment.verifiers.sshEd25519, SshEd25519VerifierContractArtifact],
       [deployment.verifiers.sshRsa, SshRsaVerifierContractArtifact],
+      // Only once the deploy has wired the zkPassport verifier.
+      ...(deployment.verifiers.zkpassport
+        ? [[deployment.verifiers.zkpassport, ZkPassportVerifierContractArtifact] as const]
+        : []),
     ] as const;
     await Promise.all(
       verifierArtifacts.map(async ([address, artifact]) => {
@@ -595,13 +614,63 @@ export class VoiceClient {
     return label;
   }
 
-  // ── Mock claims (local networks only: country / age18) ────────────────
+  // ── zkPassport claims (nationality = type 1, age18 = type 2) ──────────
 
-  /** Local-only demo claims via the MockVerifier: value is user-chosen. */
-  async claimMock(type: bigint, value: bigint): Promise<void> {
+  private zkPassportClaimParts(query: ZkPassportQuery, proof: ZkPassportProof) {
+    const addr = this.deployment.verifiers.zkpassport;
+    if (!addr) throw new Error("zkPassport verifier is not deployed on this network");
+    const verifier = AztecAddress.fromStringUnsafe(addr);
+    const info = this.deployment.claims.find((c) => c.kind === "zkpassport" && c.query === query);
+    if (!info) throw new Error(`No zkpassport ${query} claim on this network`);
+    const capsules = [new Capsule(verifier, PROOF_CAPSULE_SLOT, proof.blob, this.account)];
+    // Country claims also ship the disclose preimage (slot 2) so the verifier can
+    // recompute the disclose commitment + bind the revealed nationality.
+    if (proof.discloseTail) {
+      capsules.push(new Capsule(verifier, ZKP_DISCLOSE_SLOT, proof.discloseTail, this.account));
+    }
+    return { claimType: BigInt(info.type), verifier, capsules };
+  }
+
+  /**
+   * Full passport-claim ceremony: `.gte("age",18)` / `.disclose("nationality")`
+   * bound to this account, proved on the phone (the SDK returns a link via
+   * `onUrl` for the QR), then a sponsored claim tx with the outer proof (+ the
+   * disclose preimage, country only) in capsule(s).
+   */
+  async verifyZkPassport(
+    query: ZkPassportQuery,
+    onUrl: (url: string) => void,
+    onPhase?: (phase: VerifyPhase) => void,
+  ): Promise<string> {
+    const { proveZkPassport } = await loadZkPassportClaim();
+    const proof = await proveZkPassport(this.deployment, this.account, query, { onUrl, onPhase });
+    const { claimType, verifier, capsules } = this.zkPassportClaimParts(query, proof);
     await this.voice.methods
-      .claim(this.account, type, value, Fr.random())
-      .send(this.sponsoredOpts());
+      .claim(this.account, claimType, proof.claimValue, 0n)
+      .send({ ...this.sponsoredOpts([verifier]), capsules });
+    return proof.label;
+  }
+
+  /** Claim-gated onboarding via a passport claim, in one tx. */
+  async registerWithZkPassport(
+    name: string,
+    query: ZkPassportQuery,
+    onUrl: (url: string) => void,
+    onPhase?: (phase: VerifyPhase) => void,
+  ): Promise<string> {
+    const { proveZkPassport } = await loadZkPassportClaim();
+    const proof = await proveZkPassport(this.deployment, this.account, query, { onUrl, onPhase });
+    const { claimType, verifier, capsules } = this.zkPassportClaimParts(query, proof);
+    await this.voice.methods
+      .register_with_claim(
+        this.account,
+        stringToFields(name, NAME_FIELDS),
+        claimType,
+        proof.claimValue,
+        0n,
+      )
+      .send({ ...this.sponsoredOpts([verifier]), capsules });
+    return proof.label;
   }
 
   // ── Ethereum claims ────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import type { ClaimInfo, OidcProviderName } from "../aztec/deployment.ts";
+import type { ClaimInfo, OidcProviderName, ZkPassportQuery } from "../aztec/deployment.ts";
 import type { ClaimStatus, VerifyPhase } from "../aztec/voice_client.ts";
 import { discoverEthWallets, type DiscoveredWallet, type Eip1193Provider } from "../aztec/eth_claim.ts";
 import * as css from "./Claims.css.ts";
@@ -17,6 +17,8 @@ const PHASE_LABEL: Record<VerifyPhase, string> = {
   bridge: "bridging on L1…",
   wait: "waiting for the L1→L2 message…",
   mint: "minting your dB…",
+  request: "connecting to ZKPassport…",
+  scan: "scan the link/QR with the ZKPassport app…",
 };
 
 export interface ClaimActions {
@@ -33,6 +35,7 @@ export interface ClaimActions {
   ) => void;
   onSsh: (armoredSig: string, username: string) => void;
   onSale: (provider: Eip1193Provider) => void;
+  onZkPassport: (query: ZkPassportQuery) => void;
 }
 
 /** One wallet-picking flow shared by every ETH-wallet row. `pick` runs `use`
@@ -142,14 +145,19 @@ export function Claims({
             Sign in
           </button>
         );
-      case "mock":
-        // Country / 18+ are zkpassport-style claims — the real in-browser
-        // proving isn't wired yet (the dev MockVerifier "proves" nothing), so
-        // they're surfaced as coming, not clickable.
+      case "zkpassport":
+        // Nationality / 18+ — proved on the phone via the ZKPassport app; the
+        // SDK returns a link (opened for QR scanning) and Voice verifies the
+        // resulting outer proof in-contract.
         return (
-          <span className={css.soon} title="zkpassport proofs land with the public deployment">
-            soon
-          </span>
+          <button
+            className={css.button}
+            disabled={rowDisabled}
+            onClick={() => actions.onZkPassport(c.info.query!)}
+            data-testid={`verify-zkpassport-${c.info.query}-button`}
+          >
+            Prove with passport
+          </button>
         );
       case "eth-address":
         return (
@@ -391,6 +399,7 @@ function claimIcon(info: ClaimInfo): string {
     case "supporter":
       return "🎗";
     case "mock":
+    case "zkpassport":
       return info.type === "2" ? "🔞" : "📍";
   }
 }

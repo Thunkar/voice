@@ -72,12 +72,23 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   1; proofs then carry the header RLP in capsule slot 4) and **attested**
   (admin-only, for roots of chains the rollup doesn't settle on — that's what
   makes Sepolia proofs testable on a local net). `packages/l1` builds the
-  Solidity side (`forge`); the extracted artifact is committed.
+  Solidity side (`forge`); the extracted artifact is committed. The same
+  permissionless L1→L2 pattern anchors zkPassport's Ethereum registry roots:
+  `RegistryAnchor.sol` reads `RootRegistry.latestRoot(1/2)` on-chain and posts
+  them to `ZkPassportVerifier.anchor_registry_root` (consume secret 1, no admin).
+  `build:l1` now extracts VoiceAnchor + RegistryAnchor + MockRootRegistry via
+  `extract-artifacts.mjs`.
 - String encoding: 31-byte chunks, right-aligned per field
   (`packages/contracts/lib/encoding.ts`) — contract, tests, and app must agree.
 - Claim types (single reference: `CLAIM_REGISTRY` in scripts/deploy.ts, also
-  written into the app deployment JSON): 1 country, 2 age18 (both mock,
-  local-only, surfaced as "soon"), 3 Google org, 4 Microsoft org (both reveal
+  written into the app deployment JSON): 1 nationality, 2 age18 (both
+  **zkPassport**-backed via `ZkPassportVerifier` — recursively verifies a
+  zkPassport `outer_count_5` ZK-HONK proof; nationality discloses the country,
+  age18 proves ≥18, both bind the Aztec account and use the passport's scoped
+  nullifier as `unique_id`; registry roots anchored permissionlessly via
+  `RegistryAnchor.sol`, no admin. Built + `build:contracts` green (ZK proof =
+  458 fields / `PROOF_TYPE_HONK_ZK=6`); still needs a test fixture + the deploy/UI
+  wiring — see docs/zkpassport-integration.md "Build status"), 3 Google org, 4 Microsoft org (both reveal
   the employer *domain*), 6 ETH address, 7 ETH balance, 8 ENS name, 13 ERC-20
   balance, 14 ERC-721 holder (both one balanceOf storage proof in
   EthStateVerifier), 19 Aztec token-sale participant (same EthStateVerifier

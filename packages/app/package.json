@@ -10,20 +10,22 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@voice/contracts": "*",
     "@aztec/accounts": "v5.0.1",
     "@aztec/aztec.js": "v5.0.1",
     "@aztec/constants": "v5.0.1",
     "@aztec/foundation": "v5.0.1",
+    "@aztec/noir-contracts.js": "v5.0.1",
     "@aztec/stdlib": "v5.0.1",
     "@aztec/wallets": "v5.0.1",
+    "@noir-lang/noir_js": "1.0.0-beta.22",
+    "@voice/circuits": "*",
+    "@voice/contracts": "*",
+    "@zkpassport/sdk": "^0.16.1",
+    "noir-jwt": "^0.4.5",
+    "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "@voice/circuits": "*",
-    "@noir-lang/noir_js": "1.0.0-beta.22",
-    "noir-jwt": "^0.4.5",
-    "viem": "^2.21.0",
-    "@aztec/noir-contracts.js": "v5.0.1"
+    "viem": "^2.21.0"
   },
   "devDependencies": {
     "@types/react": "^18.3.0",

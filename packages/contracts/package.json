@@ -13,6 +13,7 @@
     "./SshVerifier": "./artifacts/SshVerifier.ts",
     "./SshEd25519Verifier": "./artifacts/SshEd25519Verifier.ts",
     "./SshRsaVerifier": "./artifacts/SshRsaVerifier.ts",
+    "./ZkPassportVerifier": "./artifacts/ZkPassportVerifier.ts",
     "./encoding": "./lib/encoding.ts",
     "./ssh": "./lib/ssh.ts"
   },

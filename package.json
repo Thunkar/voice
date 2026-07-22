@@ -12,7 +12,7 @@
   },
   "scripts": {
     "build:contracts": "npm run build -w @voice/contracts",
-    "build:l1": "cd packages/l1 && forge build && node -e \"const fs=require('fs');const a=JSON.parse(fs.readFileSync('out/VoiceAnchor.sol/VoiceAnchor.json','utf8'));fs.mkdirSync('artifacts',{recursive:true});fs.writeFileSync('artifacts/VoiceAnchor.json',JSON.stringify({abi:a.abi,bytecode:a.bytecode.object},null,1));\"",
+    "build:l1": "cd packages/l1 && forge build && node extract-artifacts.mjs",
     "dev": "npm run dev -w @voice/app",
     "build:app": "npm run build -w @voice/app",
     "build": "npm run build -w @voice/contracts && npm run build -w @voice/app",
@@ -45,6 +45,9 @@
     "@noir-lang/noir_js": "^1.0.0-beta.22",
     "@playwright/test": "^1.61.1",
     "@types/node": "^22.15.17",
+    "@zkpassport/registry": "^0.14.0",
+    "@zkpassport/sdk": "^0.16.1",
+    "@zkpassport/utils": "^0.37.3",
     "noir-jwt": "^0.4.5",
     "typescript": "~5.7.3",
     "viem": "^2.21.0",

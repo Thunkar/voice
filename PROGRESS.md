@@ -1205,3 +1205,54 @@ chain between verifier publishes (the runner already serializes the one shared
 `OrgVerifier` class registration via `publisherByClass` and runs the rest in
 parallel; the old chain was pure over-serialization). ~12 publishes now land in
 2 waves instead of ~12 serial blocks.
+
+## Session Jul 22 — zkPassport country/age claims (UNBLOCKED) + self-sovereign anchor
+
+zkPassport shipped their v5/bb5 line, which clears **both** old blockers:
+`@zkpassport/sdk@0.16.1` pins `@aztec/bb.js@5.0.0` and `zkpassport/circuits`
+`main` is tagged `bb-v5.0.0` + `noir-v1.0.0-beta.22` (our exact stack, aztec
+5.0.1), so `verify_proof_with_type` can finally verify their proofs; and the
+circuits repo now ships a **headless mock-passport toolkit** (passport-generator
++ committed ZKR CSCA/DSC certs + `outer.test.ts`), so the verifier is testable
+without a phone. Full findings + every extracted constant are in
+**docs/zkpassport-integration.md → "Build status (2026-07-22)"**.
+
+**grego's constraint mid-session:** get rid of all admin flows — the verifier is
+fully **self-sovereign, zero admin functions**. Registry roots are anchored
+*permissionlessly* from Ethereum, not admin-attested.
+
+**Built + verified:**
+- `packages/l1/src/RegistryAnchor.sol` + `MockRootRegistry` — permissionless
+  L1→L2 anchor reading zkPassport's Ethereum `RootRegistry.latestRoot(1/2)` and
+  posting both roots via the Inbox (twin of VoiceAnchor). The L2 recipient is a
+  call param → no deploy-order circularity → **no admin `set_portal`**. forge
+  builds; artifacts committed (`build:l1` extracts all three via
+  `extract-artifacts.mjs`).
+- `packages/contracts/verifiers/zkpassport_verifier/` — the no-admin verifier:
+  immutable ctor `(circuit_vk_hash, service_scope, service_subscope,
+  l1_registry_anchor)`, permissionless `anchor_registry_root` (init-once root
+  maps), and `verify()` = root-membership + scope-pin + non-salted-nullifier +
+  **bind-commitment recompute** (replay protection) + per-claim constraint
+  commitment (age `Poseidon2([1,2,18,0])` / disclosed-nationality bound to
+  `claim_value`) + `verify_proof_with_type(.., PROOF_TYPE_HONK_ZK=6)`. Commitments
+  mirror zkpassport's Noir libs byte-exactly using the same poseidon crate.
+  **`nargo compile` green.**
+- `scripts/zkpassport_proof.ts` — `getZkPassportVkHash` (deploy pin), fixture
+  type/loader, `buildZkPassportBlob` (capsule slot-1 layout). `@zkpassport/sdk` +
+  `@zkpassport/utils` added as deps.
+
+**Compiles + artifact committed.** `npm run build:contracts` is green and
+`ZkPassportVerifier.ts` is generated. (A first "OOM" read was wrong — `bb` also
+exits "code null" on a recursion-constraint assertion; the real cause was the ZK
+proof size: **458**, not 508. VK-gen peaks < 500 MiB.)
+
+**Still needed: a test fixture** — a real `outer_count_5` proof. Easiest path:
+`node scripts/zkpassport_fixture.ts age` / `… nationality` drives the SDK
+(`mode:"compressed", devMode:true`), prints a link to open in the ZKPassport app
+(dev-mode mock passport), and writes `test/integration/fixtures/zkpassport-*.json`.
+Fully-headless CI path (adapt `zkpassport/circuits` `outer.test.ts`) also documented.
+
+**Remaining (mechanical mirrors, unrunnable here without the artifact/fixture),
+fully specified in the integration doc:** deploy wiring, `zkpassport_claim.ts`
+(browser SDK QR flow), `voice_client` methods + capsule builder, UI
+(deployment.ts kind, Claims.tsx, App.tsx), and the two integration tests.

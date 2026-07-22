@@ -65,18 +65,55 @@ function wasmContentTypePlugin(): Plugin {
   };
 }
 
+/**
+ * `@zkpassport/*` import `buffer/` (trailing slash) to force the userland Buffer
+ * polyfill. vite-plugin-node-polyfills aliases the plain `buffer` to an
+ * ESM-friendly shim, but maps `buffer/` to `./shims/buffer/`, whose export lacks
+ * the `import` condition — so the dep pre-bundle fails. Rewrite `buffer/` → the
+ * plain `buffer` specifier (enforce: "pre", so it runs before the polyfill's
+ * alias), which then resolves to the working `./shims/buffer` shim.
+ */
+function bufferTrailingSlashFix(): Plugin {
+  return {
+    name: "voice-buffer-trailing-slash",
+    // `@zkpassport/*` import `buffer/` (trailing slash) to force the userland
+    // Buffer polyfill; vite-plugin-node-polyfills maps that to `./shims/buffer/`,
+    // whose export lacks the `import` condition, so the resolver errors. We let
+    // Vite pre-bundle @zkpassport normally (so all its CJS deps get ESM interop,
+    // exactly like the production build) and just steer `buffer/` to the working
+    // no-slash shim. Prepend the alias to the FINAL list (after node-polyfills
+    // added its `buffer` alias) in every environment, so it's matched first by
+    // the builtin resolver the optimizer + dev + build all use.
+    configResolved(config) {
+      const entry = { find: /^buffer\/$/, replacement: "vite-plugin-node-polyfills/shims/buffer" };
+      const patch = (r: unknown) => {
+        const alias = (r as { alias?: unknown } | undefined)?.alias;
+        if (Array.isArray(alias) && !alias.some((a) => String(a?.find) === String(entry.find))) {
+          alias.unshift(entry);
+        }
+      };
+      patch(config.resolve);
+      for (const env of Object.values(config.environments ?? {})) patch(env.resolve);
+    },
+  };
+}
+
 // Ports are pinned + strict: OPFS storage is keyed by origin (scheme+host+PORT),
 // so a drifting port would strand the wallet's sqlite store between sessions
 // (and break the OAuth redirect URI, which is exact-match per port).
 export default defineConfig({
   base: "./",
   plugins: [
+    bufferTrailingSlashFix(),
     react(),
     vanillaExtractPlugin(),
     nodePolyfills({ include: ["buffer"] }),
     sqliteRuntimeAssetsPlugin(),
     wasmContentTypePlugin(),
   ],
+  // @zkpassport/* are pre-bundled normally (not excluded): the optimizer gives
+  // their CJS deps proper ESM interop — the same path the production build takes
+  // — and `bufferTrailingSlashFix` handles the one `buffer/` special case.
   server: { port: 5173, strictPort: true, headers: crossOriginIsolation },
   preview: { port: 4173, strictPort: true, headers: crossOriginIsolation },
 });

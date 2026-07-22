@@ -16,8 +16,10 @@
  *   SALT               — universal salt (default 0) for reproducible addresses
  *
  * Run with Node 24 native TS: `node scripts/deploy.ts --network <local|testnet>`.
+ * Config is read from the environment / a repo-root `.env` (see `.env.example`).
  */
-import { writeFileSync, mkdirSync } from "node:fs";
+import "./env.ts";
+import { writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { Fr } from "@aztec/foundation/curves/bn254";
@@ -28,16 +30,23 @@ import type { AztecAddress } from "@aztec/aztec.js/addresses";
 import type { EmbeddedWallet } from "@aztec/wallets/embedded";
 
 import { VoiceContract } from "../packages/contracts/artifacts/Voice.ts";
-import { MockVerifierContract } from "../packages/contracts/artifacts/MockVerifier.ts";
 import { OrgVerifierContract } from "../packages/contracts/artifacts/OrgVerifier.ts";
 import { EthVerifierContract } from "../packages/contracts/artifacts/EthVerifier.ts";
 import { EthStateVerifierContract } from "../packages/contracts/artifacts/EthStateVerifier.ts";
 import { SshVerifierContract } from "../packages/contracts/artifacts/SshVerifier.ts";
 import { SshEd25519VerifierContract } from "../packages/contracts/artifacts/SshEd25519Verifier.ts";
 import { SshRsaVerifierContract } from "../packages/contracts/artifacts/SshRsaVerifier.ts";
+import { ZkPassportVerifierContract } from "../packages/contracts/artifacts/ZkPassportVerifier.ts";
 import { getOrgCircuitVkHash, jwksKeyHashes } from "./org_proof.ts";
+import {
+  getZkPassportVkHash,
+  getZkPassportScopes,
+  getZkPassportRoots,
+  ZKPASSPORT_ROOT_REGISTRY,
+} from "./zkpassport_proof.ts";
 import { stubKeyHash } from "./oidc_stub_key.ts";
-import { deployVoiceAnchor, anchorBlock } from "./anchor.ts";
+import { deployVoiceAnchor, anchorBlock, deployRegistryAnchor, deployMockRootRegistry, anchorRoots } from "./anchor.ts";
+import { createAztecNodeClient } from "@aztec/aztec.js/node";
 import { runDeployment } from "../lib/aztec-kit/deploy/index.ts";
 import type { Ctx, FeePolicy } from "../lib/aztec-kit/deploy/index.ts";
 import { bridge } from "../lib/aztec-kit/bridging/index.ts";
@@ -67,6 +76,7 @@ type DeployCtx = Ctx<{
   orgVerifier: { kind: "contract"; contract: typeof OrgVerifierContract };
   msOrgVerifier: { kind: "contract"; contract: typeof OrgVerifierContract };
   ethStateVerifier: { kind: "contract"; contract: typeof EthStateVerifierContract };
+  zkPassportVerifier: { kind: "contract"; contract: typeof ZkPassportVerifierContract };
 }>;
 
 /**
@@ -147,6 +157,12 @@ const SSH_ED25519_CLAIM_TYPE = 16n;
 const SSH_ED25519_REWARD = 80n;
 const SSH_RSA_CLAIM_TYPE = 18n;
 const SSH_RSA_REWARD = 80n;
+// zkPassport: nationality (discloses the country) and 18+ (both verified by the
+// single ZkPassportVerifier instance; the query picks which).
+const ZKP_NATIONALITY_CLAIM_TYPE = 1n;
+const ZKP_NATIONALITY_REWARD = 75n;
+const ZKP_AGE_CLAIM_TYPE = 2n;
+const ZKP_AGE_REWARD = 50n;
 
 /**
  * The single claim-type reference (mirrored in CLAUDE.md). Everything the app
@@ -162,8 +178,8 @@ const SSH_RSA_REWARD = 80n;
  * API — parked).
  */
 export const CLAIM_REGISTRY = [
-  { type: 1n, name: "Country", reward: 75n, kind: "mock", localOnly: true },
-  { type: 2n, name: "18 or older", reward: 50n, kind: "mock", localOnly: true },
+  { type: ZKP_NATIONALITY_CLAIM_TYPE, name: "Nationality", reward: ZKP_NATIONALITY_REWARD, kind: "zkpassport", query: "nationality" },
+  { type: ZKP_AGE_CLAIM_TYPE, name: "18 or older", reward: ZKP_AGE_REWARD, kind: "zkpassport", query: "age" },
   { type: ORG_CLAIM_TYPE, name: "Workplace (Google)", reward: ORG_REWARD, kind: "oidc", provider: "google", circuit: "org_jwt" },
   { type: MS_ORG_CLAIM_TYPE, name: "Workplace (Microsoft 365)", reward: MS_ORG_REWARD, kind: "oidc", provider: "microsoft", circuit: "org_jwt_ms" },
   { type: ETH_CLAIM_TYPE, name: "Ethereum address", reward: ETH_REWARD, kind: "eth-address" },
@@ -225,6 +241,13 @@ async function writeAppDeployment(
   } catch {
     // portal not bound (shouldn't happen after anchorPortal, but stay honest)
   }
+  // The zkPassport verifier is only present when it was wired this deploy.
+  let zkpassportAddr: string | undefined;
+  try {
+    zkpassportAddr = ctx.contract("zkPassportVerifier").toString();
+  } catch {
+    zkpassportAddr = undefined;
+  }
   const deployment = {
     network,
     nodeUrl,
@@ -242,7 +265,24 @@ async function writeAppDeployment(
       ssh: ctx.contract("sshVerifier").toString(),
       sshEd25519: ctx.contract("sshEd25519Verifier").toString(),
       sshRsa: ctx.contract("sshRsaVerifier").toString(),
+      ...(zkpassportAddr ? { zkpassport: zkpassportAddr } : {}),
     },
+    /** zkPassport SDK config for the nationality/age claims (present when wired). */
+    ...(zkpassportAddr
+      ? {
+          zkPassport: {
+            domain: process.env.ZKP_DOMAIN ?? "voice.local",
+            projectID: process.env.ZKP_PROJECT_ID,
+            scope: process.env.ZKP_SCOPE ?? "voice",
+            // ZKR mock passports on local by default; real passports on testnet.
+            // Override with ZKP_DEV_MODE (1 = mock, 0 = real).
+            devMode:
+              process.env.ZKP_DEV_MODE !== undefined
+                ? process.env.ZKP_DEV_MODE !== "0"
+                : network === "local",
+          },
+        }
+      : {}),
     /** L1 VoiceAnchor address (trustless state anchor) + an ETH RPC for proofs. */
     ethAnchor,
     /** ENS registry the EthStateVerifier is bound to (mock on Sepolia). The
@@ -267,6 +307,7 @@ async function writeAppDeployment(
         kind: c.kind,
         ...("provider" in c ? { provider: c.provider } : {}),
         ...("circuit" in c ? { circuit: c.circuit } : {}),
+        ...("query" in c ? { query: c.query } : {}),
       }),
     ),
     oidc: oidcProviders(network),
@@ -283,6 +324,52 @@ async function writeAppDeployment(
   mkdirSync(join(outPath, ".."), { recursive: true });
   writeFileSync(outPath, JSON.stringify(deployment, null, 2));
   console.log(`  wrote           ${outPath}`);
+}
+
+/**
+ * Idempotently put the L1 RegistryAnchor on chain (and, on local, a
+ * MockRootRegistry seeded from the live Sepolia roots so local mirrors real
+ * state). The verifier takes the anchor as an *immutable* ctor arg (no admin
+ * set_portal), so this runs before the deploy proper; the address is persisted
+ * to `scripts/.zkpassport-anchor.<network>.json` so re-runs reuse it and the
+ * verifier's deployed address stays stable.
+ */
+async function ensureRegistryAnchor(
+  network: NetworkName,
+  net: ReturnType<typeof voiceNetwork>,
+  nodeUrl: string,
+  registryChainId: number,
+  registryRpc: string,
+): Promise<string> {
+  const stateFile = join(import.meta.dirname, `.zkpassport-anchor.${network}.json`);
+  if (existsSync(stateFile)) {
+    const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { registryAnchor?: string };
+    if (saved.registryAnchor) return saved.registryAnchor;
+  }
+  const l1 = {
+    l1RpcUrl: net.l1.bridgeRpcUrl,
+    l1ChainId: net.l1.chainId,
+    l1PrivateKey: requireL1Funder(network),
+  };
+  let rootRegistry: `0x${string}`;
+  if (network === "local") {
+    // No zkPassport RootRegistry on the local anvil — deploy a mock seeded with
+    // the current real roots (so a real-mode proof verifies against local too).
+    const { certRoot, circuitRoot } = await getZkPassportRoots(registryChainId, registryRpc);
+    rootRegistry = await deployMockRootRegistry({
+      ...l1,
+      certRoot: certRoot as `0x${string}`,
+      circuitRoot: circuitRoot as `0x${string}`,
+    });
+  } else {
+    rootRegistry = ZKPASSPORT_ROOT_REGISTRY as `0x${string}`; // same address on mainnet + Sepolia
+  }
+  const node = createAztecNodeClient(nodeUrl);
+  const registryAnchor = await deployRegistryAnchor({ node, ...l1, rootRegistry: rootRegistry as `0x${string}` });
+  mkdirSync(join(stateFile, ".."), { recursive: true });
+  writeFileSync(stateFile, JSON.stringify({ rootRegistry, registryAnchor }, null, 2));
+  console.error(`  zkPassport RegistryAnchor on L1 at ${registryAnchor} (root registry ${rootRegistry})`);
+  return registryAnchor;
 }
 
 async function main() {
@@ -329,6 +416,38 @@ async function main() {
     console.log(`  export VOICE_ADMIN_SECRET=${adminSecret.secretKey.toString()}`);
   }
 
+  // zkPassport (nationality/age): fully automatic — the vk hash + registry roots
+  // resolve from zkPassport's Ethereum RootRegistry (Sepolia for testnet/local,
+  // the settlement chain for a mainnet rollup) and the scopes derive from the
+  // domain. No proof, no version to pin. Skipped (with a warning) if the registry
+  // is unreachable, so an offline local loop still deploys.
+  const registryChainId = network === "local" ? 11155111 : net.l1.chainId;
+  const registryRpc =
+    network === "local"
+      ? process.env.ETH_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com"
+      : net.l1.proofRpcUrl;
+  let zkp:
+    | { vkHash: Fr; serviceScope: Fr; serviceSubscope: Fr; registryAnchor: string }
+    | null = null;
+  try {
+    const scopes = getZkPassportScopes(
+      process.env.ZKP_DOMAIN ?? "voice.local",
+      process.env.ZKP_SCOPE ?? "voice",
+    );
+    zkp = {
+      vkHash: Fr.fromString(await getZkPassportVkHash(registryChainId, registryRpc)),
+      serviceScope: Fr.fromString(scopes.serviceScope),
+      serviceSubscope: Fr.fromString(scopes.serviceSubscope),
+      registryAnchor: await ensureRegistryAnchor(network, net, nodeUrl, registryChainId, registryRpc),
+    };
+    console.error(
+      `zkPassport verifier: vk ${zkp.vkHash.toString()}, scope ${zkp.serviceScope.toString()}`,
+    );
+  } catch (e) {
+    console.error(`Skipping the zkPassport verifier (registry unavailable): ${(e as Error).message}`);
+    zkp = null;
+  }
+
   await runDeployment({
     network,
     nodeUrl,
@@ -346,48 +465,8 @@ async function main() {
         secret: voiceSecret,
         mode: "publish",
       },
-      // Dev-only mock verifier. CRITICAL: it "verifies" nothing (asserts only
-      // secret!=0), so registering it on a public network would let anyone mint
-      // unbounded unbacked dB and attach arbitrary badges. Gated to `local`.
-      ...(network === "local"
-        ? {
-            mockVerifier: {
-              kind: "contract" as const,
-              contract: MockVerifierContract,
-              deployer: (resolve: Resolve) => resolve.account("admin"),
-              mode: "publish" as const,
-            },
-            // Register the mock verifier for each dev claim type. The types +
-            // rewards come straight from CLAIM_REGISTRY (single source of
-            // truth). Idempotent via the get_verifier read-probe (success =
-            // done, any throw = not done).
-            ...Object.fromEntries(
-              CLAIM_REGISTRY.filter((c) => c.kind === "mock").map((ct) => [
-                `setVerifier_${ct.type}`,
-                {
-                  kind: "action" as const,
-                  from: (resolve: Resolve) => resolve.account("admin"),
-                  dependsOn: ["voice", "mockVerifier"],
-                  done: async (ctx: DeployCtx) => {
-                    try {
-                      await ctx
-                        .instance("voice")
-                        .methods.get_verifier(ct.type)
-                        .simulate({ from: ctx.account("admin") });
-                      return true;
-                    } catch {
-                      return false;
-                    }
-                  },
-                  call: (ctx: DeployCtx) =>
-                    ctx
-                      .instance("voice")
-                      .methods.set_verifier(ct.type, ctx.contract("mockVerifier"), ct.reward),
-                },
-              ]),
-            ),
-          }
-        : {}),
+      // (The dev MockVerifier was retired when country/age18 became real
+      // zkPassport claims — nothing left to "verify nothing" for.)
       // StealthNote-style workplace verifier, pinned to the org_jwt circuit.
       // This is the first OrgVerifier instance in declaration order, so the
       // runner routes the one-time OrgVerifier class publication through it and
@@ -747,6 +826,93 @@ async function main() {
             .instance("voice")
             .methods.set_verifier(MS_ORG_CLAIM_TYPE, ctx.contract("msOrgVerifier"), MS_ORG_REWARD),
       },
+      // zkPassport verifier (nationality/age). Deployed only when configured
+      // (ZKP_CIRCUITS_VERSION set); the RegistryAnchor it points at was already
+      // put on L1 by the pre-step, so its immutable ctor arg is known here.
+      ...(zkp
+        ? {
+            zkPassportVerifier: {
+              kind: "contract" as const,
+              contract: ZkPassportVerifierContract,
+              deployer: (resolve: Resolve) => resolve.account("admin"),
+              initializerArgs: () => [
+                zkp!.vkHash,
+                zkp!.serviceScope,
+                zkp!.serviceSubscope,
+                EthAddress.fromString(zkp!.registryAnchor),
+              ],
+              mode: "publish" as const,
+            },
+            ...Object.fromEntries(
+              [
+                { name: "setVerifier_nationality", type: ZKP_NATIONALITY_CLAIM_TYPE, reward: ZKP_NATIONALITY_REWARD },
+                { name: "setVerifier_age", type: ZKP_AGE_CLAIM_TYPE, reward: ZKP_AGE_REWARD },
+              ].map((v) => [
+                v.name,
+                {
+                  kind: "action" as const,
+                  from: (resolve: Resolve) => resolve.account("admin"),
+                  dependsOn: ["voice", "zkPassportVerifier"],
+                  done: async (ctx: DeployCtx) => {
+                    try {
+                      await ctx
+                        .instance("voice")
+                        .methods.get_verifier(v.type)
+                        .simulate({ from: ctx.account("admin") });
+                      return true;
+                    } catch {
+                      return false;
+                    }
+                  },
+                  call: (ctx: DeployCtx) =>
+                    ctx
+                      .instance("voice")
+                      .methods.set_verifier(v.type, ctx.contract("zkPassportVerifier"), v.reward),
+                },
+              ]),
+            ),
+            // Bootstrap the registry roots: read them off L1 and relay the
+            // L1->L2 message into the verifier's valid-roots map. Permissionless
+            // afterwards — any keeper re-anchors when zkPassport rotates roots.
+            anchorRegistryRoots: {
+              kind: "action" as const,
+              from: (resolve: Resolve) => resolve.account("admin"),
+              dependsOn: ["zkPassportVerifier"],
+              done: async (ctx: DeployCtx) => {
+                const { events } = await getPublicEvents(
+                  ctx.node,
+                  ZkPassportVerifierContract.events.RootsAnchored,
+                  { contractAddress: ctx.contract("zkPassportVerifier") },
+                );
+                return events.length > 0;
+              },
+              call: async (ctx: DeployCtx) => {
+                const anchored = await anchorRoots({
+                  l1RpcUrl: net.l1.bridgeRpcUrl,
+                  l1ChainId: net.l1.chainId,
+                  l1PrivateKey: requireL1Funder(network),
+                  anchorAddress: zkp!.registryAnchor as `0x${string}`,
+                  l2Recipient: ctx.contract("zkPassportVerifier"),
+                });
+                console.error(
+                  `  zkPassport roots anchored (cert ${anchored.certRoot.toString()}); waiting for the message...`,
+                );
+                await waitForL1ToL2Message({
+                  node: ctx.node,
+                  messageHash: anchored.messageHash,
+                  mode: bridgeMode(network),
+                });
+                return ctx
+                  .instance("zkPassportVerifier")
+                  .methods.anchor_registry_root(
+                    anchored.certRoot,
+                    anchored.circuitRoot,
+                    new Fr(anchored.messageIndex),
+                  );
+              },
+            },
+          }
+        : {}),
       // Trustless L1 state anchor: publish VoiceAnchor on the rollup's L1 and
       // bind it to the verifier (init-once). The L1 deploy happens inside
       // `call` (fundVoice's bridge pattern); the returned interaction is the
@@ -876,7 +1042,9 @@ async function main() {
         },
       },
     },
-    output: (ctx) => writeAppDeployment(network, nodeUrl, ctx),
+    // The zkPassport steps are conditional, so the inferred ctx may lack that
+    // alias; writeAppDeployment reads it defensively (try/catch).
+    output: (ctx) => writeAppDeployment(network, nodeUrl, ctx as unknown as DeployCtx),
   });
 }
 

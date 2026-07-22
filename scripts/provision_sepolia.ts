@@ -6,14 +6,15 @@
  * deploy (ens_registry) and the browser claims (token addresses) to consume.
  *
  * Prereqs: `cd packages/l1 && forge build` (so out/MockAssets.sol/*.json exist).
- * Secrets come from env — never the repo:
- *   SEPOLIA_TEST_KEY   funded L1 deployer/minter key (0x…)
+ * Config comes from env / .env (never the repo) — shares the L1 vars:
+ *   L1_FUNDER_KEY      funded Sepolia deployer/minter key (0x…)
+ *   L1_RPC_URL         Sepolia RPC (falls back to ETH_RPC_URL, then a public node)
  *   RECIPIENT          account to provision (default: the key's own address)
- *   SEPOLIA_RPC_URL    override RPC (default: a public Sepolia endpoint)
  *   ENS_LABEL          `<label>.eth` to plant (default: voicetest)
  *
- * Run: SEPOLIA_TEST_KEY=0x… node scripts/provision_sepolia.ts
+ * Run: NETWORK=testnet node scripts/provision_sepolia.ts  (or set the vars in .env)
  */
+import "./env.ts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -22,9 +23,12 @@ import type { Abi, Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { sepolia } from "viem/chains";
 
-const KEY = process.env.SEPOLIA_TEST_KEY as Hex | undefined;
-if (!KEY) throw new Error("SEPOLIA_TEST_KEY must be set (funded Sepolia key) — never commit it");
-const RPC = process.env.SEPOLIA_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com";
+// Reuses the shared L1 vars (run with NETWORK=testnet, or set them in .env):
+// L1_FUNDER_KEY funds the deploy; L1_RPC_URL / ETH_RPC_URL point at Sepolia.
+const KEY = process.env.L1_FUNDER_KEY as Hex | undefined;
+if (!KEY) throw new Error("L1_FUNDER_KEY must be set (funded Sepolia key) — never commit it");
+const RPC =
+  process.env.L1_RPC_URL ?? process.env.ETH_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com";
 const ENS_LABEL = process.env.ENS_LABEL ?? "voicetest";
 
 const L1_OUT = join(import.meta.dirname, "..", "packages", "l1", "out", "MockAssets.sol");
