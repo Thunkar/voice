@@ -19,7 +19,7 @@
  * Config is read from the environment / a repo-root `.env` (see `.env.example`).
  */
 import "./env.ts";
-import { writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
+import { writeFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { Fr } from "@aztec/foundation/curves/bn254";
@@ -31,7 +31,6 @@ import type { EmbeddedWallet } from "@aztec/wallets/embedded";
 
 import { VoiceContract } from "../packages/contracts/artifacts/Voice.ts";
 import { OrgVerifierContract } from "../packages/contracts/artifacts/OrgVerifier.ts";
-import { EthVerifierContract } from "../packages/contracts/artifacts/EthVerifier.ts";
 import { EthStateVerifierContract } from "../packages/contracts/artifacts/EthStateVerifier.ts";
 import { SshVerifierContract } from "../packages/contracts/artifacts/SshVerifier.ts";
 import { SshEd25519VerifierContract } from "../packages/contracts/artifacts/SshEd25519Verifier.ts";
@@ -46,7 +45,6 @@ import {
 } from "./zkpassport_proof.ts";
 import { stubKeyHash } from "./oidc_stub_key.ts";
 import { deployVoiceAnchor, anchorBlock, deployRegistryAnchor, deployMockRootRegistry, anchorRoots } from "./anchor.ts";
-import { createAztecNodeClient } from "@aztec/aztec.js/node";
 import { runDeployment } from "../lib/aztec-kit/deploy/index.ts";
 import type { Ctx, FeePolicy } from "../lib/aztec-kit/deploy/index.ts";
 import { bridge } from "../lib/aztec-kit/bridging/index.ts";
@@ -131,8 +129,6 @@ async function voicePublicFeeJuice(
 
 const ORG_CLAIM_TYPE = 3n;
 const ORG_REWARD = 150n;
-const ETH_CLAIM_TYPE = 6n;
-const ETH_REWARD = 100n;
 const MS_ORG_CLAIM_TYPE = 4n;
 const MS_ORG_REWARD = 150n;
 const BALANCE_CLAIM_TYPE = 7n;
@@ -182,8 +178,7 @@ export const CLAIM_REGISTRY = [
   { type: ZKP_AGE_CLAIM_TYPE, name: "18 or older", reward: ZKP_AGE_REWARD, kind: "zkpassport", query: "age" },
   { type: ORG_CLAIM_TYPE, name: "Workplace (Google)", reward: ORG_REWARD, kind: "oidc", provider: "google", circuit: "org_jwt" },
   { type: MS_ORG_CLAIM_TYPE, name: "Workplace (Microsoft 365)", reward: MS_ORG_REWARD, kind: "oidc", provider: "microsoft", circuit: "org_jwt_ms" },
-  { type: ETH_CLAIM_TYPE, name: "Ethereum address", reward: ETH_REWARD, kind: "eth-address" },
-  { type: BALANCE_CLAIM_TYPE, name: "ETH balance", reward: BALANCE_REWARD, kind: "eth-balance" },
+  { type: BALANCE_CLAIM_TYPE, name: "ETH balance (≥ 1 ETH)", reward: BALANCE_REWARD, kind: "eth-balance" },
   { type: ENS_CLAIM_TYPE, name: "ENS name", reward: ENS_REWARD, kind: "ens" },
   { type: TOKEN_CLAIM_TYPE, name: "ERC-20 balance", reward: TOKEN_REWARD, kind: "erc20" },
   { type: NFT_CLAIM_TYPE, name: "NFT holder", reward: NFT_REWARD, kind: "erc721" },
@@ -260,7 +255,6 @@ async function writeAppDeployment(
     verifiers: {
       google: ctx.contract("orgVerifier").toString(),
       microsoft: ctx.contract("msOrgVerifier").toString(),
-      ethAddress: ctx.contract("ethVerifier").toString(),
       ethState: ctx.contract("ethStateVerifier").toString(),
       ssh: ctx.contract("sshVerifier").toString(),
       sshEd25519: ctx.contract("sshEd25519Verifier").toString(),
@@ -327,49 +321,28 @@ async function writeAppDeployment(
 }
 
 /**
- * Idempotently put the L1 RegistryAnchor on chain (and, on local, a
- * MockRootRegistry seeded from the live Sepolia roots so local mirrors real
- * state). The verifier takes the anchor as an *immutable* ctor arg (no admin
- * set_portal), so this runs before the deploy proper; the address is persisted
- * to `scripts/.zkpassport-anchor.<network>.json` so re-runs reuse it and the
- * verifier's deployed address stays stable.
+ * Resolve the L1 RootRegistry the RegistryAnchor should read: on local, deploy a
+ * MockRootRegistry seeded from the live Sepolia roots (so local mirrors real
+ * state); elsewhere, zkPassport's canonical RootRegistry (same address on mainnet
+ * + Sepolia). Called inside the `zkpassportPortal` step, right before the
+ * RegistryAnchor deploy — the verifier binds that anchor via admin `set_portal`
+ * (like VoiceAnchor), so there is no pre-deploy circularity to resolve.
  */
-async function ensureRegistryAnchor(
+async function resolveRootRegistry(
   network: NetworkName,
   net: ReturnType<typeof voiceNetwork>,
-  nodeUrl: string,
   registryChainId: number,
   registryRpc: string,
-): Promise<string> {
-  const stateFile = join(import.meta.dirname, `.zkpassport-anchor.${network}.json`);
-  if (existsSync(stateFile)) {
-    const saved = JSON.parse(readFileSync(stateFile, "utf8")) as { registryAnchor?: string };
-    if (saved.registryAnchor) return saved.registryAnchor;
-  }
-  const l1 = {
+): Promise<`0x${string}`> {
+  if (network !== "local") return ZKPASSPORT_ROOT_REGISTRY as `0x${string}`;
+  const { certRoot, circuitRoot } = await getZkPassportRoots(registryChainId, registryRpc);
+  return deployMockRootRegistry({
     l1RpcUrl: net.l1.bridgeRpcUrl,
     l1ChainId: net.l1.chainId,
     l1PrivateKey: requireL1Funder(network),
-  };
-  let rootRegistry: `0x${string}`;
-  if (network === "local") {
-    // No zkPassport RootRegistry on the local anvil — deploy a mock seeded with
-    // the current real roots (so a real-mode proof verifies against local too).
-    const { certRoot, circuitRoot } = await getZkPassportRoots(registryChainId, registryRpc);
-    rootRegistry = await deployMockRootRegistry({
-      ...l1,
-      certRoot: certRoot as `0x${string}`,
-      circuitRoot: circuitRoot as `0x${string}`,
-    });
-  } else {
-    rootRegistry = ZKPASSPORT_ROOT_REGISTRY as `0x${string}`; // same address on mainnet + Sepolia
-  }
-  const node = createAztecNodeClient(nodeUrl);
-  const registryAnchor = await deployRegistryAnchor({ node, ...l1, rootRegistry: rootRegistry as `0x${string}` });
-  mkdirSync(join(stateFile, ".."), { recursive: true });
-  writeFileSync(stateFile, JSON.stringify({ rootRegistry, registryAnchor }, null, 2));
-  console.error(`  zkPassport RegistryAnchor on L1 at ${registryAnchor} (root registry ${rootRegistry})`);
-  return registryAnchor;
+    certRoot: certRoot as `0x${string}`,
+    circuitRoot: circuitRoot as `0x${string}`,
+  });
 }
 
 async function main() {
@@ -427,7 +400,7 @@ async function main() {
       ? process.env.ETH_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com"
       : net.l1.proofRpcUrl;
   let zkp:
-    | { vkHash: Fr; serviceScope: Fr; serviceSubscope: Fr; registryAnchor: string }
+    | { vkHash: Fr; serviceScope: Fr; serviceSubscope: Fr }
     | null = null;
   try {
     const scopes = getZkPassportScopes(
@@ -438,7 +411,6 @@ async function main() {
       vkHash: Fr.fromString(await getZkPassportVkHash(registryChainId, registryRpc)),
       serviceScope: Fr.fromString(scopes.serviceScope),
       serviceSubscope: Fr.fromString(scopes.serviceSubscope),
-      registryAnchor: await ensureRegistryAnchor(network, net, nodeUrl, registryChainId, registryRpc),
     };
     console.error(
       `zkPassport verifier: vk ${zkp.vkHash.toString()}, scope ${zkp.serviceScope.toString()}`,
@@ -523,33 +495,6 @@ async function main() {
           ctx
             .instance("voice")
             .methods.set_verifier(ORG_CLAIM_TYPE, ctx.contract("orgVerifier"), ORG_REWARD),
-      },
-      // Ethereum address-ownership verifier (self-sovereign, no inner circuit).
-      ethVerifier: {
-        kind: "contract",
-        contract: EthVerifierContract,
-        deployer: (resolve) => resolve.account("admin"),
-        mode: "publish",
-      },
-      setVerifier_eth: {
-        kind: "action",
-        from: (resolve) => resolve.account("admin"),
-        dependsOn: ["voice", "ethVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(ETH_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        call: (ctx) =>
-          ctx
-            .instance("voice")
-            .methods.set_verifier(ETH_CLAIM_TYPE, ctx.contract("ethVerifier"), ETH_REWARD),
       },
       // SSH-key ownership verifier (self-sovereign P-256, no inner circuit).
       sshVerifier: {
@@ -641,8 +586,9 @@ async function main() {
             .instance("voice")
             .methods.set_verifier(SSH_RSA_CLAIM_TYPE, ctx.contract("sshRsaVerifier"), SSH_RSA_REWARD),
       },
-      // ETH balance + ENS verifier (MPT proofs vs admin-attested state roots).
-      // ens_registry = mainnet ENS registry address as a Field.
+      // ETH balance + ENS + token/sale verifier (MPT proofs vs trustlessly
+      // anchored L1 state roots — no admin attestation). The sale AuctionHook +
+      // slot are immutable ctor args (per-network: scripts/networks.ts).
       ethStateVerifier: {
         kind: "contract",
         contract: EthStateVerifierContract,
@@ -653,6 +599,10 @@ async function main() {
           // controllable mock on Sepolia — real `.eth` names are NameWrapper-owned
           // so they don't satisfy `records[node].owner == you`).
           Fr.fromString(net.ensRegistry),
+          // Aztec token-sale AuctionHook address + its `totalPurchased` slot,
+          // pinned at construction (init-once used to be an admin set_sale_config).
+          Fr.fromString(net.saleHook),
+          new Fr(BigInt(net.saleSlot)),
         ],
         salt: new Fr(0x0803n),
         mode: "publish",
@@ -729,28 +679,8 @@ async function main() {
           },
         ]),
       ),
-      // Aztec token-sale participant (19): pin the AuctionHook + slot on the
-      // verifier (init-once), then register the claim type on Voice.
-      saleConfig: {
-        kind: "action",
-        from: (resolve) => resolve.account("admin"),
-        dependsOn: ["ethStateVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("ethStateVerifier")
-              .methods.get_sale_hook()
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
-        call: (ctx) =>
-          ctx
-            .instance("ethStateVerifier")
-            .methods.set_sale_config(Fr.fromString(net.saleHook), new Fr(BigInt(net.saleSlot))),
-      },
+      // Aztec token-sale participant (19): the AuctionHook + slot are pinned as
+      // immutable ctor args on the verifier, so just register the claim type.
       setVerifier_sale: {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
@@ -826,20 +756,21 @@ async function main() {
             .instance("voice")
             .methods.set_verifier(MS_ORG_CLAIM_TYPE, ctx.contract("msOrgVerifier"), MS_ORG_REWARD),
       },
-      // zkPassport verifier (nationality/age). Deployed only when configured
-      // (ZKP_CIRCUITS_VERSION set); the RegistryAnchor it points at was already
-      // put on L1 by the pre-step, so its immutable ctor arg is known here.
+      // zkPassport verifier (nationality/age). Deployed only when the registry
+      // is reachable. Its L1 RegistryAnchor is bound after deploy via admin
+      // `set_portal` (see zkpassportPortal), exactly like VoiceAnchor — so the
+      // ctor takes the admin, not the anchor address.
       ...(zkp
         ? {
             zkPassportVerifier: {
               kind: "contract" as const,
               contract: ZkPassportVerifierContract,
               deployer: (resolve: Resolve) => resolve.account("admin"),
-              initializerArgs: () => [
+              initializerArgs: (resolve: Resolve) => [
                 zkp!.vkHash,
                 zkp!.serviceScope,
                 zkp!.serviceSubscope,
-                EthAddress.fromString(zkp!.registryAnchor),
+                resolve.account("admin"),
               ],
               mode: "publish" as const,
             },
@@ -871,13 +802,56 @@ async function main() {
                 },
               ]),
             ),
-            // Bootstrap the registry roots: read them off L1 and relay the
-            // L1->L2 message into the verifier's valid-roots map. Permissionless
-            // afterwards — any keeper re-anchors when zkPassport rotates roots.
-            anchorRegistryRoots: {
+            // Bind the L1 RegistryAnchor to the verifier (init-once), mirroring
+            // anchorPortal: resolve the RootRegistry (mock on local, canonical
+            // elsewhere), deploy RegistryAnchor pointed AT this verifier inside
+            // `call`, then return the L2 `set_portal`.
+            zkpassportPortal: {
               kind: "action" as const,
               from: (resolve: Resolve) => resolve.account("admin"),
               dependsOn: ["zkPassportVerifier"],
+              done: async (ctx: DeployCtx) => {
+                try {
+                  await ctx
+                    .instance("zkPassportVerifier")
+                    .methods.get_portal()
+                    .simulate({ from: ctx.account("admin") });
+                  return true;
+                } catch {
+                  return false;
+                }
+              },
+              call: async (ctx: DeployCtx) => {
+                const rootRegistry = await resolveRootRegistry(
+                  network,
+                  net,
+                  registryChainId,
+                  registryRpc,
+                );
+                const registryAnchor = await deployRegistryAnchor({
+                  node: ctx.node,
+                  l1RpcUrl: net.l1.bridgeRpcUrl,
+                  l1ChainId: net.l1.chainId,
+                  l1PrivateKey: requireL1Funder(network),
+                  rootRegistry,
+                  l2Verifier: ctx.contract("zkPassportVerifier"),
+                });
+                console.error(
+                  `  zkPassport RegistryAnchor on L1 at ${registryAnchor} (root registry ${rootRegistry})`,
+                );
+                return ctx
+                  .instance("zkPassportVerifier")
+                  .methods.set_portal(EthAddress.fromString(registryAnchor));
+              },
+            },
+            // Bootstrap the registry roots: read them off L1 (via the bound
+            // RegistryAnchor) and relay the L1->L2 message into the verifier's
+            // valid-roots map. Permissionless + Voice-rewarded afterwards
+            // (reward_registry_anchor) — any keeper re-anchors on rotation.
+            anchorRegistryRoots: {
+              kind: "action" as const,
+              from: (resolve: Resolve) => resolve.account("admin"),
+              dependsOn: ["zkpassportPortal"],
               done: async (ctx: DeployCtx) => {
                 const { events } = await getPublicEvents(
                   ctx.node,
@@ -887,12 +861,16 @@ async function main() {
                 return events.length > 0;
               },
               call: async (ctx: DeployCtx) => {
+                // The bound RegistryAnchor is the single source of truth.
+                const { result: portal } = await ctx
+                  .instance("zkPassportVerifier")
+                  .methods.get_portal()
+                  .simulate({ from: ctx.account("admin") });
                 const anchored = await anchorRoots({
                   l1RpcUrl: net.l1.bridgeRpcUrl,
                   l1ChainId: net.l1.chainId,
                   l1PrivateKey: requireL1Funder(network),
-                  anchorAddress: zkp!.registryAnchor as `0x${string}`,
-                  l2Recipient: ctx.contract("zkPassportVerifier"),
+                  anchorAddress: portal.toString() as `0x${string}`,
                 });
                 console.error(
                   `  zkPassport roots anchored (cert ${anchored.certRoot.toString()}); waiting for the message...`,

@@ -105,7 +105,8 @@ async function waitForMessage(messageHash: `0x${string}`) {
     if (await isL1ToL2MessageReady(network.node, hash)) return;
     await rpc("evm_increaseTime", [36]);
     await rpc("evm_mine", []);
-    await voice.methods.grant(admin, 1n).send({ from: admin });
+    // cheapest admin L2 tx to make the sequencer produce a block (grant is gone).
+    await voice.methods.set_config(CONFIG).send({ from: admin });
   }
   throw new Error("bridged deposit never became available");
 }

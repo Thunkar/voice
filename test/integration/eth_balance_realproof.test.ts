@@ -7,6 +7,10 @@
  * realProofs, false on the in-process net), so here we force `proverEnabled:
  * true` and generate a REAL client proof with the same @aztec/bb.js@5.0.0 wasm
  * the browser uses — the claim only lands if the shrunken, chunked circuit folds.
+ *
+ * The balance is proven against a trustlessly anchored anvil block (VoiceAnchor
+ * blockhash -> L1->L2 message -> header proof; no admin attestation). The anchor
+ * is set up once in beforeAll so only the claim itself proves under bb.js.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { EmbeddedWallet } from "@aztec/wallets/embedded";
@@ -32,15 +36,19 @@ import {
 } from "../../packages/contracts/artifacts/EthStateVerifier.ts";
 import {
   fetchAccountProof,
+  fetchHeaderRlp,
+  headerCapsuleFields,
   nodeCapsules,
   ACCOUNT_NODE_SEP,
 } from "../../scripts/eth_state_proof.ts";
+import { deployAndBindAnchor, anchorAndRelay, l1Rpc } from "./eth_anchor_helper.ts";
 
 const VOICE_SECRET = Fr.fromString("0x0000000000000000000000000000000000000000000000000000000d3c1bef");
 const VOICE_SALT = new Fr(0x0791n);
 const BALANCE_CLAIM_TYPE = 7n;
 const BALANCE_REWARD = 200n;
 const CAPSULE_SLOT = new Fr(1n);
+const HEADER_CAPSULE_SLOT = new Fr(4n);
 
 const CONFIG = {
   post_price: 10n,
@@ -57,6 +65,7 @@ let admin: AztecAddress;
 let bob: AztecAddress;
 let voice: VoiceContract;
 let verifier: EthStateVerifierContract;
+let anchoredBlock: bigint;
 
 function hexToFields(hex: string): Fr[] {
   const clean = hex.replace(/^0x/, "");
@@ -93,10 +102,15 @@ beforeAll(async () => {
   await wallet.registerContract(await deployVoice.getInstance(), VoiceContractArtifact, VOICE_SECRET);
   ({ contract: voice } = await deployVoice.send({ from: admin }));
 
-  const deployVerifier = EthStateVerifierContract.deploy(wallet, admin, new Fr(0), {
-    deployer: admin,
-    salt: new Fr(0x0792n),
-  });
+  // ctor: (admin, ens_registry, sale_hook, sale_slot) — only balance is used here.
+  const deployVerifier = EthStateVerifierContract.deploy(
+    wallet,
+    admin,
+    new Fr(0),
+    new Fr(0),
+    new Fr(0),
+    { deployer: admin, salt: new Fr(0x0792n) },
+  );
   await wallet.registerContract(await deployVerifier.getInstance(), EthStateVerifierContractArtifact);
   ({ contract: verifier } = await deployVerifier.send({ from: admin }));
   await voice.methods
@@ -115,6 +129,33 @@ beforeAll(async () => {
     sendMessagesAs: bob,
     additionalScopes: [bob, voice.address],
   });
+
+  // Trustless anchor set up once (its message-wait nudges prove under bb.js, so we
+  // keep it out of the timed claim): bind VoiceAnchor, then anchor a settled block.
+  const anchorAddress = await deployAndBindAnchor({
+    node: network.node,
+    l1RpcUrl: network.l1RpcUrl,
+    l1ChainId: network.l1ChainId,
+    verifier,
+    admin,
+  });
+  const funder = privateKeyToAccount(LOCAL_L1_FUNDER_KEY as `0x${string}`).address;
+  const rpc = l1Rpc(network.l1RpcUrl);
+  await rpc("evm_mine", []);
+  await rpc("evm_mine", []);
+  const latest = BigInt((await rpc("eth_blockNumber", [])) as string);
+  anchoredBlock = latest - 2n;
+  const settled = await fetchAccountProof(network.l1RpcUrl, funder, { blockNumber: anchoredBlock });
+  await anchorAndRelay({
+    node: network.node,
+    l1RpcUrl: network.l1RpcUrl,
+    l1ChainId: network.l1ChainId,
+    anchorAddress,
+    blockNumber: settled.anchorBlockNumber,
+    verifier,
+    admin,
+    nudge: () => voice.methods.set_config(CONFIG).send({ from: admin }),
+  });
 }, 900_000);
 
 afterAll(async () => {
@@ -127,10 +168,11 @@ describe("ETH balance claim — REAL client proof (chunked MPT recursion)", () =
     const message = `Voice binds ${bob.toString()}`;
     const signature = await ethAccount.signMessage({ message });
     const publicKey = await recoverPublicKey({ hash: hashMessage(message), signature });
-    const proof = await fetchAccountProof(network.l1RpcUrl, ethAccount.address);
+    const proof = await fetchAccountProof(network.l1RpcUrl, ethAccount.address, {
+      blockNumber: anchoredBlock,
+    });
     expect(proof.balanceWei).toBeGreaterThan(100n * 10n ** 18n);
-
-    await verifier.methods.attest_state_root(proof.stateRoot).send({ from: admin });
+    const header = await fetchHeaderRlp(network.l1RpcUrl, proof.anchorBlockNumber);
 
     const blob = [
       ...hexToFields(publicKey.slice(4, 68)),
@@ -140,6 +182,7 @@ describe("ETH balance claim — REAL client proof (chunked MPT recursion)", () =
     ];
     const capsules = [
       new Capsule(verifier.address, CAPSULE_SLOT, blob, bob),
+      new Capsule(verifier.address, HEADER_CAPSULE_SLOT, headerCapsuleFields(header.header), bob),
       ...(await nodeCapsules(verifier.address, bob, ACCOUNT_NODE_SEP, proof.accountNodes)),
     ];
 

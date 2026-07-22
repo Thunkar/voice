@@ -23,7 +23,6 @@ const PHASE_LABEL: Record<VerifyPhase, string> = {
 
 export interface ClaimActions {
   onOidc: (provider: OidcProviderName) => void;
-  onEthAddress: (provider: Eip1193Provider) => void;
   onEthBalance: (provider: Eip1193Provider, thresholdEth: bigint) => void;
   onEns: (provider: Eip1193Provider, label: string) => void;
   onToken: (
@@ -159,23 +158,12 @@ export function Claims({
             Prove with passport
           </button>
         );
-      case "eth-address":
-        return (
-          <button
-            className={css.button}
-            disabled={rowDisabled}
-            data-testid="claim-eth-button"
-            onClick={() => withWallet(actions.onEthAddress)}
-          >
-            Connect wallet
-          </button>
-        );
       case "eth-balance":
         return (
           <span className={css.inlineRow}>
             <input
               className={css.smallInput}
-              aria-label="ETH threshold to prove"
+              aria-label="ETH threshold to prove (minimum 1)"
               value={threshold}
               inputMode="numeric"
               onChange={(e) => setThreshold(e.target.value.replace(/[^0-9]/g, ""))}
@@ -183,7 +171,10 @@ export function Claims({
             <span className={css.unit}>ETH</span>
             <button
               className={css.button}
-              disabled={rowDisabled || threshold === "" || threshold === "0"}
+              // The verifier floors the claim at 1 whole ETH (a ~0-balance
+              // address is trivially created, so a sub-1-ETH badge is no sybil
+              // signal), so anything below 1 can't be proven.
+              disabled={rowDisabled || threshold === "" || BigInt(threshold || "0") < 1n}
               onClick={() => withWallet((p) => actions.onEthBalance(p, BigInt(threshold)))}
             >
               Prove
@@ -382,7 +373,6 @@ function claimIcon(info: ClaimInfo): string {
   switch (info.kind) {
     case "oidc":
       return "🏢";
-    case "eth-address":
     case "eth-balance":
     case "ens":
       return "⟠";

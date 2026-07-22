@@ -36,15 +36,15 @@ interface IRootRegistry {
 /// `ZkPassportVerifier.anchor_registry_root` consumes the message — with a
 /// public, well-known secret, so relaying is permissionless too — and records
 /// both roots as valid. Passport claims then require their proof's roots to be
-/// among the anchored ones. No admin anywhere on the path.
+/// among the anchored ones. No trust anywhere on the path.
 ///
-/// The L2 recipient is a *call parameter*, not baked in, so this contract's
-/// address does not depend on the L2 verifier's — which lets the verifier take
-/// this contract's address as an immutable constructor arg (breaking the
-/// deploy-order circularity that would otherwise need an admin `set_portal`).
+/// The L2 recipient (`L2_VERIFIER`) is baked in at construction — identical to
+/// VoiceAnchor. The verifier binds this contract's address once via its admin
+/// `set_portal`, so the deploy order is: verifier → this anchor → set_portal.
 contract RegistryAnchor {
     IInbox public immutable INBOX;
     IRootRegistry public immutable ROOT_REGISTRY;
+    bytes32 public immutable L2_VERIFIER;
     uint256 public immutable L2_VERSION;
 
     bytes32 private constant CERTIFICATE_REGISTRY_ID = bytes32(uint256(1));
@@ -58,9 +58,10 @@ contract RegistryAnchor {
         bytes32 certRoot, bytes32 circuitRoot, bytes32 messageHash, uint256 messageIndex
     );
 
-    constructor(IInbox inbox, IRootRegistry rootRegistry, uint256 l2Version) {
+    constructor(IInbox inbox, IRootRegistry rootRegistry, bytes32 l2Verifier, uint256 l2Version) {
         INBOX = inbox;
         ROOT_REGISTRY = rootRegistry;
+        L2_VERIFIER = l2Verifier;
         L2_VERSION = l2Version;
     }
 
@@ -68,7 +69,7 @@ contract RegistryAnchor {
     /// be the hash of the well-known ANCHOR_SECRET (= 1) — computed off-chain
     /// because it is an Aztec poseidon2 hash; passing anything else only makes
     /// the message unconsumable, it can never anchor a wrong root.
-    function anchorRoots(bytes32 l2Recipient, bytes32 secretHash)
+    function anchorRoots(bytes32 secretHash)
         external
         returns (bytes32 certRoot, bytes32 circuitRoot, bytes32 messageHash, uint256 messageIndex)
     {
@@ -84,7 +85,7 @@ contract RegistryAnchor {
         );
 
         (messageHash, messageIndex) =
-            INBOX.sendL2Message(IInbox.L2Actor(l2Recipient, L2_VERSION), content, secretHash);
+            INBOX.sendL2Message(IInbox.L2Actor(L2_VERIFIER, L2_VERSION), content, secretHash);
         emit RootsAnchored(certRoot, circuitRoot, messageHash, messageIndex);
     }
 }

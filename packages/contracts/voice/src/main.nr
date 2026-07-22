@@ -38,6 +38,7 @@ pub contract Voice {
     use fee_juice::FeeJuice;
     use iverifier::IVerifier;
     use eth_state_verifier::EthStateVerifier;
+    use zkpassport_verifier::ZkPassportVerifier;
 
     // ------------------------------------------------------------------
     // Notes
@@ -169,6 +170,20 @@ pub contract Voice {
     global ANCHOR_EPOCH_SECS: u64 = 3600;
     /// Domain tag for the per-(pseudonym, epoch, slot) rate-limit nullifier.
     global ANCHOR_RATE_TAG: Field = 0x616e6368726c;
+
+    /// zkPassport registry-root anchoring reuses the reward_anchor incentive
+    /// shape (`reward_registry_anchor`). The relay target is the ZkPassportVerifier
+    /// registered for nationality (type 1) — both passport claim types share one
+    /// verifier address, so either resolves it.
+    global ZKP_ANCHOR_CLAIM_TYPE: Field = 1;
+    /// Domain tag for the per-(certRoot, circuitRoot) registry-anchor bounty
+    /// nullifier ("zkpanc"). Distinct from ANCHOR_BOUNTY_TAG so the two anchor
+    /// families never collide.
+    global ZKP_ANCHOR_BOUNTY_TAG: Field = 0x7a6b70616e63;
+    /// Domain tag for the per-(pseudonym, epoch, slot) registry-anchor rate-limit
+    /// nullifier ("zkprl"). Distinct from ANCHOR_RATE_TAG so the two anchor
+    /// families' rate slots don't share a namespace.
+    global ZKP_ANCHOR_RATE_TAG: Field = 0x7a6b70726c;
 
     #[storage]
     struct Storage<Context> {
@@ -687,6 +702,81 @@ pub contract Voice {
         self.enqueue_self._minted(ANCHOR_BOUNTY);
     }
 
+    /// Permissionless, Voice-sponsored keeper + bounty for zkPassport's Ethereum
+    /// registry roots — the twin of `reward_anchor`. Relays a fresh
+    /// (certRoot, circuitRoot) message from the L1 RegistryAnchor into the
+    /// ZkPassportVerifier (so passport proofs can be checked against current
+    /// registry roots) and pays the relayer `ANCHOR_BOUNTY` dB. Voice sponsors it
+    /// for the same reason as reward_anchor: keeping the roots fresh is a public
+    /// good and a fresh relayer may have no fee juice otherwise.
+    ///
+    /// Same safety shape as reward_anchor: the relay is a PUBLIC call enqueued
+    /// AFTER end_setup, so Voice commits to paying before it runs — a bad or
+    /// duplicate message reverts the whole tx (no bounty), and posting the L1
+    /// message costs a griefer real gas. One bounty per (certRoot, circuitRoot)
+    /// pair (nullifier), plus the per-(pseudonym, epoch, slot) rate cap, so it
+    /// can't be farmed.
+    #[external("private")]
+    #[allow_phase_change]
+    fn reward_registry_anchor(
+        user: AztecAddress,
+        rate_slot: u32,
+        cert_root: Field,
+        circuit_root: Field,
+        message_leaf_index: Field,
+    ) {
+        assert(
+            self.context.maybe_msg_sender().is_none(),
+            "Sponsored calls must be top of stack",
+        );
+        // The registry-anchor verifier is the ZkPassportVerifier registered for
+        // the nationality claim (both passport types share one address).
+        let config = self.storage.verifiers.at(ZKP_ANCHOR_CLAIM_TYPE).read();
+
+        // The relayer must be a registered pseudonym to receive the bounty (an
+        // unregistered caller aborts HERE, in private, before Voice pays anything).
+        let profile_options = NoteGetterOptions::new().set_limit(1);
+        let profile_notes = self.storage.profiles.at(user).get_notes(profile_options);
+        assert(profile_notes.len() == 1, "No profile registered for user");
+        let pseudonym_id = profile_notes.get(0).note.pseudonym_id;
+
+        // Per-pseudonym per-epoch cap (anti-farming), same shape as reward_anchor
+        // but a distinct domain tag so the two anchor families don't share slots.
+        assert(rate_slot < ANCHOR_RATE_LIMIT, "Anchor rate slot out of range");
+        let epoch =
+            self.context.get_anchor_block_header().global_variables.timestamp / ANCHOR_EPOCH_SECS;
+        self.context.push_nullifier_unsafe(poseidon2_hash([
+            ZKP_ANCHOR_RATE_TAG,
+            pseudonym_id,
+            epoch as Field,
+            rate_slot as Field,
+        ]));
+
+        self.context.set_as_fee_payer();
+        self.context.end_setup();
+
+        // Relay (public, revertible): consumes the L1->L2 registry-root message
+        // AS the verifier and records both roots. A bad/duplicate message reverts.
+        self.enqueue(ZkPassportVerifier::at(config.verifier).anchor_registry_root(
+            cert_root,
+            circuit_root,
+            message_leaf_index,
+        ));
+
+        // One bounty per (cert, circuit) root pair — can't be farmed by
+        // re-relaying the same roots via a fresh message.
+        self.context.push_nullifier_unsafe(poseidon2_hash([
+            ZKP_ANCHOR_BOUNTY_TAG,
+            cert_root,
+            circuit_root,
+        ]));
+
+        self.storage.balances.at(user).insert(BalanceNote { balance: ANCHOR_BOUNTY }).deliver(
+            MessageDelivery::onchain_constrained().with_sender(user),
+        );
+        self.enqueue_self._minted(ANCHOR_BOUNTY);
+    }
+
     // ------------------------------------------------------------------
     // Sweep: collect a message's earnings pot into private dB notes
     // ------------------------------------------------------------------
@@ -756,19 +846,8 @@ pub contract Voice {
     }
 
     // ------------------------------------------------------------------
-    // Funding: admin grant (dev) + fee-juice top-up
+    // Funding: fee-juice top-up
     // ------------------------------------------------------------------
-
-    /// Dev/admin faucet: mint dB to a user. Called by the admin account as a
-    /// normal (non-sponsored) tx.
-    #[external("private")]
-    fn grant(user: AztecAddress, amount: u128) {
-        assert(self.storage.admin.read() == self.msg_sender(), "Only admin can grant");
-        self.storage.balances.at(user).insert(BalanceNote { balance: amount }).deliver(
-            MessageDelivery::onchain_constrained().with_sender(user),
-        );
-        self.enqueue_self._minted(amount);
-    }
 
     /// Top up: claim a bridged L1->L2 fee-juice deposit into Voice's balance and
     /// mint dB for it. This is how the sponsorship reserve grows — and because the

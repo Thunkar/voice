@@ -33,8 +33,8 @@ pub contract IVerifier {
     // No compile-time conformance links this to the real verifiers (cross-
     // contract dispatch is by address+selector), so any change to this
     // signature must be mirrored in every implementer — mock_verifier,
-    // org_verifier, eth_verifier, eth_state_verifier — or claims revert at
-    // runtime, not build time.
+    // org_verifier, eth_state_verifier, the ssh_* verifiers, zkpassport_verifier —
+    // or claims revert at runtime, not build time.
     #[external("private")]
     fn verify(user: AztecAddress, claim_type: Field, claim_value: Field, secret: Field) -> [Field; 3] {
         let _ = (user, claim_type, claim_value, secret);

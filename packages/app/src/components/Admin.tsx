@@ -22,9 +22,10 @@ function fmtWei(wei: bigint): string {
 
 /**
  * The operator's cockpit: solvency + supply + registry + anchor monitoring
- * (permissionless), and the admin actions (config scheduling, JWKS rotation,
- * root attestation, verifier registration, dev grants) once unlocked with
- * VOICE_ADMIN_SECRET.
+ * (permissionless), and the residual admin actions (config scheduling, JWKS
+ * rotation, verifier registration) once unlocked with VOICE_ADMIN_SECRET.
+ * State roots are trustlessly anchored (no attestation) and there is no dev
+ * grant — the admin can no longer mint dB.
  */
 export function Admin({
   deployment,
@@ -43,9 +44,6 @@ export function Admin({
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [config, setConfig] = useState<Record<string, string>>({});
-  const [rootHex, setRootHex] = useState("");
-  const [grantTo, setGrantTo] = useState("");
-  const [grantAmount, setGrantAmount] = useState("100");
 
   const refresh = useCallback(async () => {
     setStatsError(null);
@@ -288,68 +286,6 @@ export function Admin({
               ))}
             </div>
           </section>
-
-          <section className={css.panel} aria-label="State roots">
-            <h3 className={css.panelTitle}>Attest a cross-chain state root</h3>
-            <p className={css.hint}>
-              Only for chains this rollup does not settle on — same-chain proofs use the
-              trustless anchor.
-            </p>
-            <div className={css.row}>
-              <input
-                className={css.input}
-                placeholder="0x… (32-byte state root)"
-                aria-label="State root hex"
-                value={rootHex}
-                onChange={(e) => setRootHex(e.target.value)}
-              />
-              <button
-                className={css.action}
-                disabled={rootHex.length === 0 || busy !== null}
-                onClick={() =>
-                  void run("attest root", async () => {
-                    await admin.attestStateRoot(rootHex);
-                    setRootHex("");
-                  })
-                }
-              >
-                Attest
-              </button>
-            </div>
-          </section>
-
-          {deployment.network === "local" && (
-            <section className={css.panel} aria-label="Dev faucet">
-              <h3 className={css.panelTitle}>Dev faucet (grant)</h3>
-              <div className={css.row}>
-                <input
-                  className={css.input}
-                  placeholder="0x… (aztec account)"
-                  aria-label="Grant recipient"
-                  value={grantTo}
-                  onChange={(e) => setGrantTo(e.target.value)}
-                />
-                <input
-                  className={css.inputSmall}
-                  aria-label="Grant amount"
-                  value={grantAmount}
-                  inputMode="numeric"
-                  onChange={(e) => setGrantAmount(e.target.value.replace(/[^0-9]/g, ""))}
-                />
-                <button
-                  className={css.action}
-                  disabled={grantTo.length === 0 || busy !== null}
-                  onClick={() =>
-                    void run("grant", async () => {
-                      await admin.grant(grantTo, BigInt(grantAmount || "0"));
-                    })
-                  }
-                >
-                  Grant dB
-                </button>
-              </div>
-            </section>
-          )}
         </>
       )}
 

@@ -1256,3 +1256,65 @@ Fully-headless CI path (adapt `zkpassport/circuits` `outer.test.ts`) also docume
 fully specified in the integration doc:** deploy wiring, `zkpassport_claim.ts`
 (browser SDK QR flow), `voice_client` methods + capsule builder, UI
 (deployment.ts kind, Claims.tsx, App.tsx), and the two integration tests.
+
+## Session — productionization pass (claim cull, balance floor, admin cleanup)
+
+grego's productionization order: (1) drop the ETH-address claim; (2) floor the
+ETH-balance claim; (3) follow the zkPassport/EthStateVerifier lead and make the
+"update" mechanisms permissionless + incentivized, removing removable admin paths.
+
+**1. ETH-address claim (type 6) removed.** An address is trivially minted, so it
+gave zero sybil resistance while revealing the most (the whole on-chain history) —
+same reasoning as the account-JWT cull. Deleted `verifiers/eth_verifier/` + its
+artifact + workspace/package entries, the `ETH_CLAIM_TYPE` deploy wiring, the app's
+eth-address claim UI + `claimEthAddress`/`registerWithEthAddress`, and
+`eth_claim.test.ts`. `eth_claim.ts` stays (its EIP-6963 discovery + personal_sign
+binding are shared by the balance flow).
+
+**2. ETH-balance floored at 1 whole ETH.** `EthStateVerifier.verify` now asserts
+`claim_value >= 1` (a ~0-balance address is free to create, so a sub-1-ETH badge is
+no signal). UI threshold min = 1. New integration test asserts the sub-1-ETH reject.
+
+**3. Admin cleanup + uniform anchor pattern.** After a couple of rounds with grego,
+the settled disposition:
+- **EthStateVerifier is now admin-free of attestation:** `attest_state_root` /
+  `has_state_root` / the `attested_roots` map are gone, and the `anchored` capsule
+  flag with them — **every** state proof is trustless-anchored (open the block
+  header against a `VoiceAnchor`-anchored blockhash). `blockhash` is chain-local, so
+  there is no cross-chain path (the residual admin trust vector is removed, at the
+  cost of cross-chain proofs). `set_sale_config` → immutable ctor args
+  (`sale_hook`/`sale_slot`); `set_portal` stays (the one deploy-circularity bind).
+- **`Voice.grant` removed** — the admin's only arbitrary-mint (inflation) power.
+  Kept: `set_config` (delayed governance), `set_verifier` (init-once curation, can't
+  rug existing claims), `admin`.
+- **ZkPassportVerifier reverted to `set_portal` mode** (grego: the no-admin
+  call-param/immutable-ctor design "seems super complex now"). `RegistryAnchor.sol`
+  bakes its L2 recipient again (twin of `VoiceAnchor`); the verifier binds it once
+  via admin `set_portal`; deploy drops the pre-deploy `ensureRegistryAnchor` hack for
+  an `anchorPortal`-style step. Both anchor pairs are now the identical, simpler shape.
+- **Incentivized registry-root relay added:** `Voice.reward_registry_anchor` — a
+  Voice-sponsored, permissionless, bounty-paid relay of `anchor_registry_root`,
+  cloning `reward_anchor` (per-(pseudonym,epoch,slot) rate limit + per-root-pair
+  bounty nullifier). So **both** anchor families are permissionless *and* incentivized.
+- OrgVerifier's JWKS `add_signing_key` stays (a keeper) — there's no on-chain JWKS
+  source to make it permissionless without zkTLS; grego chose to keep the workplace
+  claims with that one conceded trusted path.
+
+**Resulting admin surface:** Voice `{set_config, set_verifier}`; EthStateVerifier
+`{set_portal}`; ZkPassportVerifier `{set_portal}`; OrgVerifier `{add_signing_key}`.
+Rule: deploy-circularity (portal↔anchor) → admin init-once `set_portal`; everything
+non-circular → immutable ctor arg; attestation (real trust) → gone.
+
+**Verification:** `build:l1` green (VoiceAnchor + reverted RegistryAnchor +
+MockRootRegistry). `build:contracts` green (all verifiers compile + VK-gen; artifacts
+regenerated — `Voice.ts` has `reward_registry_anchor`, no `grant`; `EthVerifier.ts`
+gone). App `tsc --noEmit` clean; root `tsc --noEmit` (scripts + integration tests)
+clean. **TXE 10/10** (was 12 — the two `grant` tests removed). Integration tests
+reworked to anchored-only via a shared `eth_anchor_helper.ts` (extracted from the
+proven balance flow); `eth_balance_realproof.test.ts` converted from an
+attested-Sepolia proof to an anvil-anchored one (survives); new
+`registry_anchor_reward.test.ts` exercises `reward_registry_anchor` (bounty + rate
+limit) with a MockRootRegistry (no passport fixture needed). The heavy MPT-proving
+integration suites (balance/ens/token/sale/realproof/registry-anchor) follow the
+proven anchored pattern + typecheck, but a full `npm run test:integration` run (real
+proving, ~tens of minutes) still needs to be exercised on a redeploy.

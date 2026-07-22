@@ -1,2 +1,2 @@
 [workspace]
-members = ["voice", "verifiers/iverifier", "verifiers/mock_verifier", "verifiers/org_verifier", "verifiers/eth_verifier", "verifiers/eth_state_verifier", "verifiers/ssh_verifier", "verifiers/ssh_ed25519_verifier", "verifiers/ssh_rsa_verifier", "verifiers/zkpassport_verifier", "test"]
+members = ["voice", "verifiers/iverifier", "verifiers/mock_verifier", "verifiers/org_verifier", "verifiers/eth_state_verifier", "verifiers/ssh_verifier", "verifiers/ssh_ed25519_verifier", "verifiers/ssh_rsa_verifier", "verifiers/zkpassport_verifier", "test"]

@@ -181,37 +181,8 @@ unconstrained fn test_sweep_zero_fails() {
 }
 
 // ---------------------------------------------------------------------
-// Grants (dev faucet — plain admin-paid function, fully TXE-testable)
+// Verifier registry (admin curation, init-once per claim type)
 // ---------------------------------------------------------------------
-
-#[test]
-unconstrained fn test_admin_grant() {
-    let (mut env, voice_address, admin) = setup();
-    let bob = env.create_light_account();
-
-    // grant delivers bob's note with bob as tag sender — bob must be in scope.
-    env.call_private_opts(
-        admin,
-        aztec::test::helpers::test_environment::CallPrivateOptions::new().with_additional_scopes(
-            [bob],
-        ),
-        Voice::at(voice_address).grant(bob, 500),
-    );
-
-    let balance = env.execute_utility(Voice::at(voice_address).get_balance(bob));
-    assert_eq(balance, 500);
-
-    let (minted, _) = env.view_public(Voice::at(voice_address).get_supply());
-    assert_eq(minted, 500);
-}
-
-#[test(should_fail_with = "Only admin can grant")]
-unconstrained fn test_grant_non_admin_fails() {
-    let (mut env, voice_address, _) = setup();
-    let bob = env.create_light_account();
-
-    env.call_private(bob, Voice::at(voice_address).grant(bob, 500));
-}
 
 #[test(should_fail_with = "Only admin can add verifiers")]
 unconstrained fn test_set_verifier_non_admin_fails() {

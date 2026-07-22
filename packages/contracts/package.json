@@ -8,7 +8,6 @@
     "./Voice": "./artifacts/Voice.ts",
     "./MockVerifier": "./artifacts/MockVerifier.ts",
     "./OrgVerifier": "./artifacts/OrgVerifier.ts",
-    "./EthVerifier": "./artifacts/EthVerifier.ts",
     "./EthStateVerifier": "./artifacts/EthStateVerifier.ts",
     "./SshVerifier": "./artifacts/SshVerifier.ts",
     "./SshEd25519Verifier": "./artifacts/SshEd25519Verifier.ts",

@@ -106,11 +106,10 @@ fn open_header(header: [u8; MAX_HEADER_LENGTH], header_length: u32) -> ([u64; 4]
 ///
 /// The user proves, in one private call:
 ///   1. **Ownership**: a personal_sign signature over
-///      "Voice binds 0x<aztec account>" (same scheme as EthVerifier),
+///      "Voice binds 0x<aztec account>" (same EIP-191 binding scheme),
 ///   2. **Balance**: a Merkle-Patricia account proof that the signer's
-///      address holds >= `claim_value` whole ETH, against an
-///      **admin-attested L1 state root** (v1 anchor; upgradeable to a
-///      permissionless L1->L2 blockhash message later — see PROGRESS.md).
+///      address holds >= `claim_value` whole ETH (min 1 ETH), against a
+///      **trustlessly-anchored L1 state root**.
 ///
 /// MPT verification (keccak per node) runs in the private circuit — viable
 /// because the vendored hasher builds on the keccakf1600 blackbox. The proof
@@ -119,16 +118,15 @@ fn open_header(header: [u8; MAX_HEADER_LENGTH], header_length: u32) -> ([u64; 4]
 /// claim_value = threshold in whole ETH; unique_id = the address, so each
 /// address backs at most one balance badge across all pseudonyms.
 ///
-/// Two trust anchors for the L1 state root, chosen per proof by a capsule flag:
-///   - **attested** (admin): for roots of chains the rollup does NOT settle on
-///     (e.g. mainnet roots on a Sepolia rollup, Sepolia roots on a local net).
-///   - **anchored** (trustless): the VoiceAnchor contract on the rollup's own
-///     L1 reads `blockhash(n)` on-chain and sends (blockNumber, blockhash) as
-///     an L1->L2 message; anyone may relay it into `anchor_root` (the consume
-///     secret is a public constant). The proof then carries the block header
-///     RLP in a capsule, and the circuit checks keccak(header) is an anchored
-///     blockhash and reads the stateRoot out of the header — no trusted party
-///     anywhere on the path.
+/// The L1 state root is proven trustlessly, with no admin attestation: the
+/// VoiceAnchor contract on the rollup's own L1 reads `blockhash(n)` on-chain and
+/// sends (blockNumber, blockhash) as an L1->L2 message; anyone may relay it into
+/// `anchor_root` (the consume secret is a public constant — Voice even sponsors
+/// and rewards the relay via `reward_anchor`). Every proof carries the block
+/// header RLP in a capsule (slot 4); the circuit checks keccak(header) is an
+/// anchored blockhash and reads the stateRoot out of the header — no trusted
+/// party anywhere on the path. (Because `blockhash()` is chain-local, this
+/// reaches only the chain the rollup settles on; there is no cross-chain path.)
 #[aztec]
 pub contract EthStateVerifier {
     use crate::storage_proofs::{
@@ -196,8 +194,9 @@ pub contract EthStateVerifier {
     global NFT_HOLDER_CLAIM_TYPE: Field = 14;
     /// Aztec token-sale participant: the exact same `mapping(address => uint)`
     /// storage proof, but the contract + slot are PINNED to the sale auction hook
-    /// (`AztecAuctionHook.totalPurchased`, configured via `set_sale_config` — the
-    /// address differs Sepolia vs mainnet) and the bar is "> 0" (participated).
+    /// (`AztecAuctionHook.totalPurchased`, pinned via the immutable `sale_hook` /
+    /// `sale_slot` ctor args — the address differs Sepolia vs mainnet) and the bar
+    /// is "> 0" (participated).
     /// claim_value is a passthrough marker; unique_id = the participating address.
     global SALE_CLAIM_TYPE: Field = 19;
 
@@ -217,16 +216,15 @@ pub contract EthStateVerifier {
         [0x56, 0x6f, 0x69, 0x63, 0x65, 0x20, 0x62, 0x69, 0x6e, 0x64, 0x73, 0x20, 0x30, 0x78];
     global MSG_LEN: u32 = 106;
 
-    /// Balance-claim capsule (slot 1).
+    /// Balance-claim capsule (slot 1). The state root is always proven via the
+    /// trustless anchor: the header capsule (slot 4) must open to `state_root`
+    /// under a blockhash anchored from the rollup's own L1.
     #[derive(Deserialize)]
     pub struct BalanceClaimHints {
         pubkey_x: [u8; 32],
         pubkey_y: [u8; 32],
         signature: [u8; 64],
         state_root: [u64; 4],
-        /// false => state_root must be admin-attested; true => the header
-        /// capsule (slot 4) must open to state_root under an anchored blockhash.
-        anchored: bool,
         account: Account,
         /// Number of account-proof path nodes; the nodes themselves ride
         /// per-index capsules at `poseidon2([ACCOUNT_NODE_SEP, i])`.
@@ -238,15 +236,14 @@ pub contract EthStateVerifier {
     #[derive(Deserialize)]
     pub struct EnsAccountHints {
         state_root: [u64; 4],
-        /// Same semantics as BalanceClaimHints.anchored.
-        anchored: bool,
         registry: Account,
         /// Account-proof path length; nodes ride capsules at
         /// `poseidon2([ACCOUNT_NODE_SEP, i])`.
         account_node_length: u32,
     }
 
-    /// Block-header capsule (slot 4), present only for anchored-mode proofs.
+    /// Block-header capsule (slot 4). Present on every proof — the state root is
+    /// always proven by opening this header against an anchored blockhash.
     #[derive(Deserialize)]
     pub struct HeaderHints {
         header: [u8; crate::MAX_HEADER_LENGTH],
@@ -301,27 +298,28 @@ pub contract EthStateVerifier {
         admin: PublicImmutable<AztecAddress, Context>,
         // ETH address of the ENS registry (as a Field), set at deploy.
         ens_registry: PublicImmutable<Field, Context>,
-        // poseidon2 over the 4 state-root limbs; init-once per attested root
-        attested_roots: Map<Field, PublicImmutable<bool, Context>, Context>,
         // The L1 VoiceAnchor contract this verifier accepts blockhash messages
         // from. Init-once via set_portal (the L1 side needs this contract's
-        // address first, so it can't be a constructor arg).
+        // address first, so it can't be a constructor arg — the one admin path
+        // the deploy-order circularity forces).
         portal: PublicImmutable<EthAddress, Context>,
         // poseidon2([hash_hi, hash_lo]) -> L1 block number; init-once per
         // anchored blockhash (a hash anchors once, ever).
         anchored_blockhashes: Map<Field, PublicImmutable<Field, Context>, Context>,
         // Aztec token-sale AuctionHook address (as a Field) + the storage slot of
-        // its `totalPurchased` mapping. Init-once via set_sale_config; the values
-        // differ by chain (Sepolia hook slot 3, mainnet hook slot 2).
+        // its `totalPurchased` mapping. Immutable ctor args; the values differ by
+        // chain (Sepolia hook slot 3, mainnet hook slot 2).
         sale_hook: PublicImmutable<Field, Context>,
         sale_slot: PublicImmutable<Field, Context>,
     }
 
     #[external("public")]
     #[initializer]
-    fn constructor(admin: AztecAddress, ens_registry: Field) {
+    fn constructor(admin: AztecAddress, ens_registry: Field, sale_hook: Field, sale_slot: Field) {
         self.storage.admin.initialize(admin);
         self.storage.ens_registry.initialize(ens_registry);
+        self.storage.sale_hook.initialize(sale_hook);
+        self.storage.sale_slot.initialize(sale_slot);
     }
 
     /// Point this verifier at the L1 VoiceAnchor contract. Init-once: the
@@ -331,16 +329,6 @@ pub contract EthStateVerifier {
     fn set_portal(portal: EthAddress) {
         assert(self.storage.admin.read() == self.msg_sender(), "Only admin can set the portal");
         self.storage.portal.initialize(portal);
-    }
-
-    /// Bind the token-sale AuctionHook address + its `totalPurchased` mapping
-    /// slot. Init-once, admin-only: pins which contract a SALE_CLAIM_TYPE proof
-    /// must open, so participation can't be forged against another contract.
-    #[external("public")]
-    fn set_sale_config(hook: Field, slot: Field) {
-        assert(self.storage.admin.read() == self.msg_sender(), "Only admin can set the sale config");
-        self.storage.sale_hook.initialize(hook);
-        self.storage.sale_slot.initialize(slot);
     }
 
     /// Consume a (blockNumber, blockhash) message from the L1 anchor and record
@@ -384,7 +372,7 @@ pub contract EthStateVerifier {
     }
 
     /// L1 block number for an anchored blockhash; reverts when not anchored
-    /// (probe pattern, like has_state_root).
+    /// (deploy/test idempotency probe: success = anchored, catch = not).
     #[external("public")]
     #[view]
     fn get_anchored_block(hash_hi: Field, hash_lo: Field) -> Field {
@@ -405,41 +393,11 @@ pub contract EthStateVerifier {
         self.storage.sale_hook.read()
     }
 
-    /// Attest an L1 state root as a trust anchor for balance/ENS proofs.
-    ///
-    /// Why this exists next to the trustless anchor (grego asked): Aztec's
-    /// BlockHeader carries no L1 state root (only its own trees + global
-    /// vars), so a contract cannot read a recent L1 root for free, and the
-    /// trustless VoiceAnchor path (anchor_root) can only reach the chain the
-    /// rollup settles on — `blockhash()` is chain-local. Roots of OTHER chains
-    /// (mainnet roots on a Sepolia rollup, Sepolia roots on a local network —
-    /// which is what makes cross-chain proofs testable locally) still need the
-    /// admin to vouch. Fully trusted, never expires: both documented as the
-    /// residual risk of this path; prefer anchored proofs wherever possible.
-    #[external("public")]
-    fn attest_state_root(root: [u64; 4]) {
-        assert(self.storage.admin.read() == self.msg_sender(), "Only admin can attest roots");
-        let key = poseidon2_hash([
-            root[0] as Field, root[1] as Field, root[2] as Field, root[3] as Field,
-        ]);
-        self.storage.attested_roots.at(key).initialize(true);
-    }
-
-    /// Reverts for unattested roots (deploy/test idempotency probe).
-    #[external("public")]
-    #[view]
-    fn has_state_root(root: [u64; 4]) -> bool {
-        let key = poseidon2_hash([
-            root[0] as Field, root[1] as Field, root[2] as Field, root[3] as Field,
-        ]);
-        self.storage.attested_roots.at(key).read()
-    }
-
     /// Voice's uniform verifier interface. Dispatches on claim_type:
     /// 7 = ETH balance (account proof), 8 = ENS ownership (account + storage
     /// proof), 13 = ERC-20 balance / 14 = ERC-721 holder (both a balanceOf
     /// storage proof against a token contract). All share the EIP-191 signer
-    /// binding and the attested/anchored-root check; inlined here because the
+    /// binding and the anchored-root check; inlined here because the
     /// aztec macro only permits `self` in `#[external]`/`#[internal]` functions.
     /// Verify one MPT path in bounded chunks. Loads up to `NUM_NODES_PER_CALL`
     /// nodes from per-index capsules (`poseidon2([node_sep, i])`, scope `user`),
@@ -513,7 +471,7 @@ pub contract EthStateVerifier {
         if claim_type != ENS_CLAIM_TYPE {
           if claim_type == BALANCE_CLAIM_TYPE {
             // ── ETH balance ─────────────────────────────────────────────
-            // Safety: hints — signature, root attestation and MPT walk constrain all.
+            // Safety: hints — signature, trustless-anchored root and MPT walk constrain all.
             let hints = unsafe {
                 capsules::load::<BalanceClaimHints>(self.address, CAPSULE_SLOT, user)
             }
@@ -530,30 +488,20 @@ pub contract EthStateVerifier {
                 "Signature does not match proven account",
             );
 
-            if hints.anchored {
-                // Trustless anchor: the header capsule must keccak to an
-                // anchored L1 blockhash and carry this exact state root.
-                let header = unsafe {
-                    capsules::load::<HeaderHints>(self.address, HEADER_CAPSULE_SLOT, user)
-                }
-                    .unwrap();
-                let (header_root, hash_hi, hash_lo) =
-                    crate::open_header(header.header, header.header_length);
-                assert_eq(header_root, hints.state_root, "Header does not carry this state root");
-                let _ = self
-                    .storage
-                    .anchored_blockhashes
-                    .at(poseidon2_hash([hash_hi, hash_lo]))
-                    .read();
-            } else {
-                let root_key = poseidon2_hash([
-                    hints.state_root[0] as Field,
-                    hints.state_root[1] as Field,
-                    hints.state_root[2] as Field,
-                    hints.state_root[3] as Field,
-                ]);
-                let _ = self.storage.attested_roots.at(root_key).read();
+            // Trustless anchor: the header capsule (slot 4) must keccak to an
+            // anchored L1 blockhash and carry this exact state root.
+            let header = unsafe {
+                capsules::load::<HeaderHints>(self.address, HEADER_CAPSULE_SLOT, user)
             }
+                .unwrap();
+            let (header_root, hash_hi, hash_lo) =
+                crate::open_header(header.header, header.header_length);
+            assert_eq(header_root, hints.state_root, "Header does not carry this state root");
+            let _ = self
+                .storage
+                .anchored_blockhashes
+                .at(poseidon2_hash([hash_hi, hash_lo]))
+                .read();
 
             assert(hints.node_length <= MAX_ACCOUNT_PROOF_LENGTH, "Account proof too long");
             let trie_key = keccak256(hints.account.address, 20);
@@ -577,9 +525,12 @@ pub contract EthStateVerifier {
                     balance = balance * 256 + (hints.account.balance[i] as Field);
                 }
             }
-            // Bound the threshold so `claim_value * WEI_PER_ETH` can't wrap the
-            // u128 cast (would let an absurd claim_value pass). 1e9 ETH is far
-            // above total supply; a real account balance never approaches it.
+            // Floor the threshold at 1 whole ETH: a ~0-balance address is
+            // trivially created, so a sub-1-ETH badge carries no sybil cost.
+            // Upper-bound it so `claim_value * WEI_PER_ETH` can't wrap the u128
+            // cast (1e9 ETH is far above total supply — a real balance never
+            // approaches it), letting an absurd claim_value pass.
+            assert((claim_value as u64) >= 1, "Minimum ETH balance claim is 1 ETH");
             assert((claim_value as u64) < 1_000_000_000, "Threshold implausibly large");
             assert(
                 (balance as u128) >= (claim_value * WEI_PER_ETH) as u128,
@@ -599,7 +550,7 @@ pub contract EthStateVerifier {
             );
             // Account side (token contract + signature + root) at slot 1;
             // storage side (balanceOf proof + params) at slot 5.
-            // Safety: hints — signature, root attestation and two MPT walks constrain all.
+            // Safety: hints — signature, anchored root and two MPT walks constrain all.
             let acct = unsafe {
                 capsules::load::<BalanceClaimHints>(self.address, CAPSULE_SLOT, user)
             }
@@ -620,28 +571,20 @@ pub contract EthStateVerifier {
                 acct.signature,
             );
 
-            if acct.anchored {
-                let header = unsafe {
-                    capsules::load::<HeaderHints>(self.address, HEADER_CAPSULE_SLOT, user)
-                }
-                    .unwrap();
-                let (header_root, hash_hi, hash_lo) =
-                    crate::open_header(header.header, header.header_length);
-                assert_eq(header_root, acct.state_root, "Header does not carry this state root");
-                let _ = self
-                    .storage
-                    .anchored_blockhashes
-                    .at(poseidon2_hash([hash_hi, hash_lo]))
-                    .read();
-            } else {
-                let root_key = poseidon2_hash([
-                    acct.state_root[0] as Field,
-                    acct.state_root[1] as Field,
-                    acct.state_root[2] as Field,
-                    acct.state_root[3] as Field,
-                ]);
-                let _ = self.storage.attested_roots.at(root_key).read();
+            // Trustless anchor: the header capsule (slot 4) must keccak to an
+            // anchored L1 blockhash and carry this exact state root.
+            let header = unsafe {
+                capsules::load::<HeaderHints>(self.address, HEADER_CAPSULE_SLOT, user)
             }
+                .unwrap();
+            let (header_root, hash_hi, hash_lo) =
+                crate::open_header(header.header, header.header_length);
+            assert_eq(header_root, acct.state_root, "Header does not carry this state root");
+            let _ = self
+                .storage
+                .anchored_blockhashes
+                .at(poseidon2_hash([hash_hi, hash_lo]))
+                .read();
 
             // 1) account proof → the token contract's storage root.
             assert(acct.node_length <= MAX_ACCOUNT_PROOF_LENGTH, "Account proof too long");
@@ -730,7 +673,7 @@ pub contract EthStateVerifier {
             // The namehash is recomputed in-circuit from the label so the
             // display name is bound to the proven node. claim_value = packed
             // label; unique_id = namehash.
-            // Safety: hints — signature, root attestation and two MPT walks constrain all.
+            // Safety: hints — signature, anchored root and two MPT walks constrain all.
         // Two capsules (single-capsule field limit): account proof @ slot 2,
         // storage proof + signature @ slot 3.
         let acct = unsafe {
@@ -749,28 +692,20 @@ pub contract EthStateVerifier {
             hints.signature,
         );
 
-        if acct.anchored {
-            let header = unsafe {
-                capsules::load::<HeaderHints>(self.address, HEADER_CAPSULE_SLOT, user)
-            }
-                .unwrap();
-            let (header_root, hash_hi, hash_lo) =
-                crate::open_header(header.header, header.header_length);
-            assert_eq(header_root, acct.state_root, "Header does not carry this state root");
-            let _ = self
-                .storage
-                .anchored_blockhashes
-                .at(poseidon2_hash([hash_hi, hash_lo]))
-                .read();
-        } else {
-            let root_key = poseidon2_hash([
-                acct.state_root[0] as Field,
-                acct.state_root[1] as Field,
-                acct.state_root[2] as Field,
-                acct.state_root[3] as Field,
-            ]);
-            let _ = self.storage.attested_roots.at(root_key).read();
+        // Trustless anchor: the header capsule (slot 4) must keccak to an
+        // anchored L1 blockhash and carry this exact state root.
+        let header = unsafe {
+            capsules::load::<HeaderHints>(self.address, HEADER_CAPSULE_SLOT, user)
         }
+            .unwrap();
+        let (header_root, hash_hi, hash_lo) =
+            crate::open_header(header.header, header.header_length);
+        assert_eq(header_root, acct.state_root, "Header does not carry this state root");
+        let _ = self
+            .storage
+            .anchored_blockhashes
+            .at(poseidon2_hash([hash_hi, hash_lo]))
+            .read();
 
         // The registry account must be the canonical ENS registry.
         assert(

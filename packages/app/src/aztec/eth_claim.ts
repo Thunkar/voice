@@ -60,7 +60,7 @@ function hexToByteFields(hex: string): Fr[] {
 export interface EthBinding {
   /** The signer's checksum-less address as a hex string. */
   address: Hex;
-  /** The address as a field (EthVerifier's claim_value / unique_id). */
+  /** The address as a field. */
   addressField: Fr;
   /** pubkey_x(32) ‖ pubkey_y(32) ‖ sig r‖s(64), one byte per field. */
   signatureFields: Fr[];
@@ -68,7 +68,7 @@ export interface EthBinding {
 
 /**
  * personal_sign the "Voice binds 0x<aztec account>" message — the ownership
- * binding every ETH claim starts from (EthVerifier / EthStateVerifier).
+ * binding every ETH claim starts from (EthStateVerifier).
  */
 export async function signBinding(
   provider: Eip1193Provider,
@@ -117,10 +117,7 @@ export async function buildBalanceProof(
   binding: EthBinding,
   blockNumber: bigint,
 ): Promise<BalanceProofMaterial> {
-  const proof = await fetchAccountProof(ethRpcUrl, binding.address, {
-    anchored: true,
-    blockNumber,
-  });
+  const proof = await fetchAccountProof(ethRpcUrl, binding.address, { blockNumber });
   const header = await fetchHeaderRlp(ethRpcUrl, blockNumber);
   return {
     hintFields: [...binding.signatureFields, ...proof.proofFields],

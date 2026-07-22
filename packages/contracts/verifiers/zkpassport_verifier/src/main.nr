@@ -11,17 +11,20 @@ mod commitments;
 /// a private function. The proof + vk + its public inputs travel in a capsule
 /// (they're private inputs — nothing about them hits the chain).
 ///
-/// Trust, with **zero admin functions** (the whole point of this verifier):
+/// Trust anchors (the one admin path is a single init-once `set_portal` — the
+/// same deploy-order accommodation EthStateVerifier makes; everything else is
+/// immutable or permissionless):
 ///   - `circuit_vk_hash` (immutable ctor arg): pins the exact outer circuit.
 ///   - `service_scope` / `service_subscope` (immutable ctor args): pin the proof
 ///     to Voice's scope, so the nullifier is Voice-scoped and a proof made for
 ///     another app can't mint a badge here.
 ///   - `valid_cert_roots` / `valid_circuit_roots`: zkPassport's Ethereum registry
 ///     roots, mirrored **permissionlessly** into L2 by `anchor_registry_root`
-///     (which consumes an L1->L2 message from the immutable `RegistryAnchor` — a
-///     twin of VoiceAnchor). Anyone relays; nobody is trusted; the roots are
-///     exactly what Ethereum's RootRegistry publishes. A proof whose roots were
-///     never anchored is rejected.
+///     (which consumes an L1->L2 message from the `RegistryAnchor` bound once via
+///     `set_portal` — a twin of VoiceAnchor). Anyone relays (Voice even sponsors +
+///     rewards it via `reward_registry_anchor`); the roots are exactly what
+///     Ethereum's RootRegistry publishes. A proof whose roots were never anchored
+///     is rejected.
 ///
 /// Replay protection: the query binds the claiming Aztec account
 /// (`.bind("user_address", account)`), and `verify` recomputes that bind
@@ -111,13 +114,16 @@ pub contract ZkPassportVerifier {
 
     #[storage]
     struct Storage<Context> {
+        admin: PublicImmutable<AztecAddress, Context>,
         circuit_vk_hash: PublicImmutable<Field, Context>,
         service_scope: PublicImmutable<Field, Context>,
         service_subscope: PublicImmutable<Field, Context>,
-        // The immutable L1 RegistryAnchor this verifier accepts root messages
-        // from. A constructor arg (not a settable portal) — RegistryAnchor takes
-        // the L2 recipient as a call param, so there is no deploy-order
-        // circularity and hence no admin `set_portal`.
+        // The L1 RegistryAnchor this verifier accepts root messages from. Bound
+        // once via `set_portal` (admin, init-once): RegistryAnchor bakes this
+        // contract's address as its L2 recipient, so it can't be deployed until
+        // this contract exists — the same deploy-order circularity EthStateVerifier
+        // resolves with set_portal. Binding it once is the whole trust decision
+        // (auditable on L1). No path ever changes it after.
         registry_portal: PublicImmutable<EthAddress, Context>,
         // Registry roots proven-current on Ethereum and relayed in permissionlessly.
         // Init-once per root (a root anchors once; rotations anchor the new root).
@@ -131,18 +137,27 @@ pub contract ZkPassportVerifier {
         circuit_vk_hash: Field,
         service_scope: Field,
         service_subscope: Field,
-        registry_portal: EthAddress,
+        admin: AztecAddress,
     ) {
+        self.storage.admin.initialize(admin);
         self.storage.circuit_vk_hash.initialize(circuit_vk_hash);
         self.storage.service_scope.initialize(service_scope);
         self.storage.service_subscope.initialize(service_subscope);
-        self.storage.registry_portal.initialize(registry_portal);
+    }
+
+    /// Point this verifier at the L1 RegistryAnchor. Init-once, admin-only — see
+    /// the storage comment for why the anchor address can't be a constructor arg.
+    #[external("public")]
+    fn set_portal(portal: EthAddress) {
+        assert(self.storage.admin.read() == self.msg_sender(), "Only admin can set the portal");
+        self.storage.registry_portal.initialize(portal);
     }
 
     /// Consume a (certRoot, circuitRoot) message from the L1 RegistryAnchor and
     /// record both roots as valid. Permissionless: the message secret is the
     /// public constant ANCHOR_SECRET, so anyone can relay a root update once
-    /// RegistryAnchor has posted it. No admin.
+    /// RegistryAnchor has posted it (Voice sponsors + rewards it via
+    /// `reward_registry_anchor`).
     #[external("public")]
     fn anchor_registry_root(cert_root: Field, circuit_root: Field, message_leaf_index: Field) {
         // Rebuild the content exactly as RegistryAnchor.sol hashes it:

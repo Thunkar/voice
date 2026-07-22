@@ -52,13 +52,13 @@ export class ZkPassportVerifierContract extends ContractBase {
    * @param instantiation - Optional address-affecting parameters (salt, deployer / universalDeploy, publicKeys).
    *                       Salt defaults to a random value; the deployer is locked lazily from the first send-time `from`.
    */
-  public static deploy(wallet: Wallet, circuit_vk_hash: FieldLike, service_scope: FieldLike, service_subscope: FieldLike, registry_portal: EthAddressLike, instantiation?: DeployInstantiationOptions) {
+  public static deploy(wallet: Wallet, circuit_vk_hash: FieldLike, service_scope: FieldLike, service_subscope: FieldLike, admin: AztecAddressLike, instantiation?: DeployInstantiationOptions) {
     return DeployMethod.create<ZkPassportVerifierContract>(
       wallet,
       {
         artifact: ZkPassportVerifierContractArtifact,
         postDeployCtor: (instance, wallet) => ZkPassportVerifierContract.at(instance.address, wallet),
-        args: [circuit_vk_hash, service_scope, service_subscope, registry_portal],
+        args: [circuit_vk_hash, service_scope, service_subscope, admin],
       },
       instantiation,
     );
@@ -100,27 +100,30 @@ export class ZkPassportVerifierContract extends ContractBase {
   }
   
 
-  public static get storage(): ContractStorageLayout<'circuit_vk_hash' | 'service_scope' | 'service_subscope' | 'registry_portal' | 'valid_cert_roots' | 'valid_circuit_roots'> {
+  public static get storage(): ContractStorageLayout<'admin' | 'circuit_vk_hash' | 'service_scope' | 'service_subscope' | 'registry_portal' | 'valid_cert_roots' | 'valid_circuit_roots'> {
       return {
-        circuit_vk_hash: {
+        admin: {
       slot: new Fr(1n),
     },
-service_scope: {
+circuit_vk_hash: {
       slot: new Fr(3n),
     },
-service_subscope: {
+service_scope: {
       slot: new Fr(5n),
     },
-registry_portal: {
+service_subscope: {
       slot: new Fr(7n),
     },
-valid_cert_roots: {
+registry_portal: {
       slot: new Fr(9n),
     },
+valid_cert_roots: {
+      slot: new Fr(11n),
+    },
 valid_circuit_roots: {
-      slot: new Fr(10n),
+      slot: new Fr(12n),
     }
-      } as ContractStorageLayout<'circuit_vk_hash' | 'service_scope' | 'service_subscope' | 'registry_portal' | 'valid_cert_roots' | 'valid_circuit_roots'>;
+      } as ContractStorageLayout<'admin' | 'circuit_vk_hash' | 'service_scope' | 'service_subscope' | 'registry_portal' | 'valid_cert_roots' | 'valid_circuit_roots'>;
     }
     
 
@@ -130,8 +133,8 @@ valid_circuit_roots: {
     /** anchor_registry_root(cert_root: field, circuit_root: field, message_leaf_index: field) */
     anchor_registry_root: ((cert_root: FieldLike, circuit_root: FieldLike, message_leaf_index: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** constructor(circuit_vk_hash: field, service_scope: field, service_subscope: field, registry_portal: struct) */
-    constructor: ((circuit_vk_hash: FieldLike, service_scope: FieldLike, service_subscope: FieldLike, registry_portal: EthAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** constructor(circuit_vk_hash: field, service_scope: field, service_subscope: field, admin: struct) */
+    constructor: ((circuit_vk_hash: FieldLike, service_scope: FieldLike, service_subscope: FieldLike, admin: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** get_portal() */
     get_portal: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -147,6 +150,9 @@ valid_circuit_roots: {
 
     /** public_dispatch(selector: field) */
     public_dispatch: ((selector: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** set_portal(portal: struct) */
+    set_portal: ((portal: EthAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** sync_state(scope: struct) */
     sync_state: ((scope: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

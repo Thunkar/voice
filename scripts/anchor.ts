@@ -152,10 +152,10 @@ export async function anchorBlock(params: {
 }
 
 // ── RegistryAnchor: the trustless anchor for zkPassport's registry roots ─────
-// Same L1->L2 pattern as VoiceAnchor, but the recipient is a call parameter
-// (so the anchor's address doesn't depend on the L2 verifier's — no admin
-// set_portal needed). On local/testnet a MockRootRegistry stands in for
-// zkPassport's Ethereum RootRegistry.
+// Same L1->L2 pattern as VoiceAnchor: the L2 recipient (ZkPassportVerifier) is
+// baked into the anchor at construction, and the verifier binds the anchor's
+// address once via its admin `set_portal`. On local/testnet a MockRootRegistry
+// stands in for zkPassport's Ethereum RootRegistry.
 
 const CERTIFICATE_REGISTRY_ID = ("0x" + (1n).toString(16).padStart(64, "0")) as Hex;
 const CIRCUIT_REGISTRY_ID = ("0x" + (2n).toString(16).padStart(64, "0")) as Hex;
@@ -195,13 +195,16 @@ export async function deployMockRootRegistry(params: {
   return registry;
 }
 
-/** Deploy RegistryAnchor pointed at a RootRegistry (mock or the real one). */
+/** Deploy RegistryAnchor pointed at a RootRegistry (mock or the real one) and
+ *  baked with the L2 ZkPassportVerifier that will consume its messages. */
 export async function deployRegistryAnchor(params: {
   node: AztecNode;
   l1RpcUrl: string;
   l1ChainId: number;
   l1PrivateKey: Hex;
   rootRegistry: Hex;
+  /** The EthStateVerifier-style L2 recipient (ZkPassportVerifier). */
+  l2Verifier: { toString(): string };
 }): Promise<Hex> {
   const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
@@ -211,6 +214,7 @@ export async function deployRegistryAnchor(params: {
     args: [
       l1ContractAddresses.inboxAddress.toString(),
       params.rootRegistry,
+      params.l2Verifier.toString(),
       BigInt(rollupVersion.toString()),
     ] as never,
   });
@@ -226,15 +230,13 @@ export interface AnchoredRoots {
   messageIndex: bigint;
 }
 
-/** Read the current registry roots on L1 and post them to `l2Recipient` (the
- *  ZkPassportVerifier) as an L1->L2 message. Permissionless. */
+/** Read the current registry roots on L1 and post them to the baked-in L2
+ *  recipient (the ZkPassportVerifier) as an L1->L2 message. Permissionless. */
 export async function anchorRoots(params: {
   l1RpcUrl: string;
   l1ChainId: number;
   l1PrivateKey: Hex;
   anchorAddress: Hex;
-  /** The L2 ZkPassportVerifier that will consume the message. */
-  l2Recipient: { toString(): string };
 }): Promise<AnchoredRoots> {
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
   const secretHash = await computeSecretHash(ANCHOR_SECRET);
@@ -242,7 +244,7 @@ export async function anchorRoots(params: {
     address: params.anchorAddress,
     abi: registryAnchorArtifact.abi as never,
     functionName: "anchorRoots" as never,
-    args: [params.l2Recipient.toString(), secretHash.toString()] as never,
+    args: [secretHash.toString()] as never,
     account: client.account,
   });
   const txHash = await client.writeContract(request as never);

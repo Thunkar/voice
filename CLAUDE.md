@@ -37,7 +37,8 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   the revertible phase for every call, so any callee that reaches
   `end_setup()` fails. Happy paths + multi-step flows live in
   `test/integration` (real phases/fees); TXE (`npm run test:contracts`) keeps
-  only checks that fire before `end_setup` and non-sponsored fns (admin grant).
+  only checks that fire before `end_setup` and non-sponsored admin fns
+  (`set_config` bounds, `set_verifier` gating).
 - dB billing is a **single destructive read in the setup phase** (pop +
   solvency assert + remainder insert, before `end_setup`): a failed private
   assert aborts proving — the tx never exists, so Voice can't sponsor an
@@ -66,18 +67,23 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   historical public state (`sweep` exact-amount, `register*` name-taken) must
   do so with the EXACT check before `end_setup` — a loose pre-check lets
   anyone drain the reserve via sponsored public-phase reverts.
-- L1 state roots for balance/ENS proofs have two anchors: **trustless**
-  (VoiceAnchor.sol posts `blockhash(n)` as an L1→L2 message; anyone relays it
-  into `EthStateVerifier.anchor_root` — consume secret is the public constant
-  1; proofs then carry the header RLP in capsule slot 4) and **attested**
-  (admin-only, for roots of chains the rollup doesn't settle on — that's what
-  makes Sepolia proofs testable on a local net). `packages/l1` builds the
-  Solidity side (`forge`); the extracted artifact is committed. The same
-  permissionless L1→L2 pattern anchors zkPassport's Ethereum registry roots:
-  `RegistryAnchor.sol` reads `RootRegistry.latestRoot(1/2)` on-chain and posts
-  them to `ZkPassportVerifier.anchor_registry_root` (consume secret 1, no admin).
-  `build:l1` now extracts VoiceAnchor + RegistryAnchor + MockRootRegistry via
-  `extract-artifacts.mjs`.
+- L1 state roots for balance/ENS/token/sale proofs have **one trustless anchor**
+  (admin attestation was removed): `VoiceAnchor.sol` posts `blockhash(n)` as an
+  L1→L2 message; anyone relays it into `EthStateVerifier.anchor_root` (consume
+  secret is the public constant 1), and every proof carries the header RLP in
+  capsule slot 4 (the `anchored` capsule flag is gone — all proofs are anchored).
+  Because `blockhash()` is chain-local, this reaches only the settlement chain;
+  there is no cross-chain path. The **identical** pattern anchors zkPassport's
+  Ethereum registry roots: `RegistryAnchor.sol` reads `RootRegistry.latestRoot(1/2)`
+  on-chain and posts them to `ZkPassportVerifier.anchor_registry_root` (consume
+  secret 1). Both anchor pairs bake the L2 recipient into the L1 contract and
+  bind it once via an admin init-once `set_portal` (the one deploy-circularity
+  accommodation — the same trust decision on both). Relaying is **incentivized**:
+  Voice sponsors + pays an `ANCHOR_BOUNTY` for `reward_anchor` (state roots) and
+  `reward_registry_anchor` (registry roots), rate-limited per pseudonym/epoch so
+  neither can be farmed. `packages/l1` builds the Solidity side (`forge`);
+  `build:l1` extracts VoiceAnchor + RegistryAnchor + MockRootRegistry via
+  `extract-artifacts.mjs` (committed).
 - String encoding: 31-byte chunks, right-aligned per field
   (`packages/contracts/lib/encoding.ts`) — contract, tests, and app must agree.
 - Claim types (single reference: `CLAIM_REGISTRY` in scripts/deploy.ts, also
@@ -86,13 +92,16 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   zkPassport `outer_count_5` ZK-HONK proof; nationality discloses the country,
   age18 proves ≥18, both bind the Aztec account and use the passport's scoped
   nullifier as `unique_id`; registry roots anchored permissionlessly via
-  `RegistryAnchor.sol`, no admin. Built + `build:contracts` green (ZK proof =
-  458 fields / `PROOF_TYPE_HONK_ZK=6`); still needs a test fixture + the deploy/UI
-  wiring — see docs/zkpassport-integration.md "Build status"), 3 Google org, 4 Microsoft org (both reveal
-  the employer *domain*), 6 ETH address, 7 ETH balance, 8 ENS name, 13 ERC-20
+  `RegistryAnchor.sol` bound by admin `set_portal`. Built + `build:contracts` green
+  (ZK proof = 458 fields / `PROOF_TYPE_HONK_ZK=6`); still needs a test fixture + the
+  deploy/UI wiring — see docs/zkpassport-integration.md "Build status"), 3 Google org,
+  4 Microsoft org (both reveal the employer *domain*), 7 ETH balance (**floored at 1
+  whole ETH** — a ~0-balance address is trivially created, so a sub-1-ETH badge is no
+  sybil signal; type 6 ETH-**address** was removed for the same reason: trivially
+  minted, highest disclosure, zero sybil value), 8 ENS name, 13 ERC-20
   balance, 14 ERC-721 holder (both one balanceOf storage proof in
   EthStateVerifier), 19 Aztec token-sale participant (same EthStateVerifier
-  storage-proof but the contract+slot are PINNED via `set_sale_config` to the
+  storage-proof but the contract+slot are PINNED as immutable ctor args to the
   sale AuctionHook's `totalPurchased` mapping — Sepolia hook `0x00909344…` slot
   3 / mainnet hook `0x2DD6e0…` slot 2; proves `> 0`, binary badge), 15/16/18
   GitHub SSH key (one "github.com/<user>" badge over
@@ -108,7 +117,7 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   provable holding), not merely "has an account somewhere" — the latter is only
   weak sybil resistance and was cut. New verifiers without a bb circuit: a claim
   provable from a plain signature/MPT proof is a **self-sovereign** contract
-  verifier (EthVerifier/EthStateVerifier/SshVerifier): the private `verify` fn
+  verifier (EthStateVerifier/SshVerifier): the private `verify` fn
   inlines the crypto (secp256k1/secp256r1 + keccak/sha256, `std::` natively) and
   the proof material rides a capsule — no bb circuit, no browser proving. P-256
   sigs must be low-s normalized (see `scripts/ssh_proof.ts`). A fact provable

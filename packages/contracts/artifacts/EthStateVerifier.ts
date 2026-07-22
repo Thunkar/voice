@@ -53,13 +53,13 @@ export class EthStateVerifierContract extends ContractBase {
    * @param instantiation - Optional address-affecting parameters (salt, deployer / universalDeploy, publicKeys).
    *                       Salt defaults to a random value; the deployer is locked lazily from the first send-time `from`.
    */
-  public static deploy(wallet: Wallet, admin: AztecAddressLike, ens_registry: FieldLike, instantiation?: DeployInstantiationOptions) {
+  public static deploy(wallet: Wallet, admin: AztecAddressLike, ens_registry: FieldLike, sale_hook: FieldLike, sale_slot: FieldLike, instantiation?: DeployInstantiationOptions) {
     return DeployMethod.create<EthStateVerifierContract>(
       wallet,
       {
         artifact: EthStateVerifierContractArtifact,
         postDeployCtor: (instance, wallet) => EthStateVerifierContract.at(instance.address, wallet),
-        args: [admin, ens_registry],
+        args: [admin, ens_registry, sale_hook, sale_slot],
       },
       instantiation,
     );
@@ -101,7 +101,7 @@ export class EthStateVerifierContract extends ContractBase {
   }
   
 
-  public static get storage(): ContractStorageLayout<'admin' | 'ens_registry' | 'attested_roots' | 'portal' | 'anchored_blockhashes' | 'sale_hook' | 'sale_slot'> {
+  public static get storage(): ContractStorageLayout<'admin' | 'ens_registry' | 'portal' | 'anchored_blockhashes' | 'sale_hook' | 'sale_slot'> {
       return {
         admin: {
       slot: new Fr(1n),
@@ -109,22 +109,19 @@ export class EthStateVerifierContract extends ContractBase {
 ens_registry: {
       slot: new Fr(3n),
     },
-attested_roots: {
+portal: {
       slot: new Fr(5n),
     },
-portal: {
-      slot: new Fr(6n),
-    },
 anchored_blockhashes: {
-      slot: new Fr(8n),
+      slot: new Fr(7n),
     },
 sale_hook: {
-      slot: new Fr(9n),
+      slot: new Fr(8n),
     },
 sale_slot: {
-      slot: new Fr(11n),
+      slot: new Fr(10n),
     }
-      } as ContractStorageLayout<'admin' | 'ens_registry' | 'attested_roots' | 'portal' | 'anchored_blockhashes' | 'sale_hook' | 'sale_slot'>;
+      } as ContractStorageLayout<'admin' | 'ens_registry' | 'portal' | 'anchored_blockhashes' | 'sale_hook' | 'sale_slot'>;
     }
     
 
@@ -134,11 +131,8 @@ sale_slot: {
     /** anchor_root(block_number: field, block_hash_hi: field, block_hash_lo: field, message_leaf_index: field) */
     anchor_root: ((block_number: FieldLike, block_hash_hi: FieldLike, block_hash_lo: FieldLike, message_leaf_index: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** attest_state_root(root: array) */
-    attest_state_root: ((root: (bigint | number)[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
-
-    /** constructor(admin: struct, ens_registry: field) */
-    constructor: ((admin: AztecAddressLike, ens_registry: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** constructor(admin: struct, ens_registry: field, sale_hook: field, sale_slot: field) */
+    constructor: ((admin: AztecAddressLike, ens_registry: FieldLike, sale_hook: FieldLike, sale_slot: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** get_anchored_block(hash_hi: field, hash_lo: field) */
     get_anchored_block: ((hash_hi: FieldLike, hash_lo: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -149,9 +143,6 @@ sale_slot: {
     /** get_sale_hook() */
     get_sale_hook: (() => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** has_state_root(root: array) */
-    has_state_root: ((root: (bigint | number)[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
-
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
@@ -160,9 +151,6 @@ sale_slot: {
 
     /** set_portal(portal: struct) */
     set_portal: ((portal: EthAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
-
-    /** set_sale_config(hook: field, slot: field) */
-    set_sale_config: ((hook: FieldLike, slot: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** sync_state(scope: struct) */
     sync_state: ((scope: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

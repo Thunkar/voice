@@ -1,9 +1,11 @@
 /**
  * ETH balance claim via a real Merkle-Patricia account proof, verified inside
- * a private function (keccakf1600-backed MPT walk) against an admin-attested
- * L1 state root. The proof comes from the local anvil via eth_getProof;
- * ownership of the proven address is bound with the same personal_sign scheme
- * as the address claim.
+ * a private function (keccakf1600-backed MPT walk) against a trustlessly
+ * anchored L1 state root — VoiceAnchor posts blockhash(n) as an L1->L2 message,
+ * which is relayed into the verifier; the proof then opens that block's header.
+ * No admin attestation. The proof comes from the local anvil via eth_getProof;
+ * ownership of the proven address is bound with a personal_sign scheme. The
+ * verifier floors the claim at 1 whole ETH.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { EmbeddedWallet } from "@aztec/wallets/embedded";
@@ -69,36 +71,6 @@ function hexToFields(hex: string): Fr[] {
   return out;
 }
 
-async function buildCapsule(user: AztecAddress, thresholdOverride?: bigint) {
-  const ethAccount = privateKeyToAccount(LOCAL_L1_FUNDER_KEY as `0x${string}`);
-  const message = `Voice binds ${user.toString()}`;
-  const signature = await ethAccount.signMessage({ message });
-  const publicKey = await recoverPublicKey({ hash: hashMessage(message), signature });
-
-  const proof = await fetchAccountProof(network.l1RpcUrl, ethAccount.address);
-  const blob = [
-    ...hexToFields(publicKey.slice(4, 68)),
-    ...hexToFields("0x" + publicKey.slice(68, 132)),
-    ...hexToFields(signature.slice(0, 130)),
-    ...proof.proofFields,
-  ];
-  void thresholdOverride;
-  const capsules = [
-    new Capsule(verifier.address, CAPSULE_SLOT, blob, user),
-    ...(await nodeCapsules(verifier.address, user, ACCOUNT_NODE_SEP, proof.accountNodes)),
-  ];
-  return { proof, capsules };
-}
-
-function claimOpts(user: AztecAddress, capsules: Capsule[]) {
-  return {
-    from: NO_FROM as typeof NO_FROM,
-    sendMessagesAs: user,
-    additionalScopes: [user, voice.address, verifier.address],
-    capsules,
-  };
-}
-
 beforeAll(async () => {
   const [testAccount] = await getInitialTestAccountsData();
   admin = testAccount.address;
@@ -123,11 +95,15 @@ beforeAll(async () => {
   await wallet.registerContract(await deployVoice.getInstance(), VoiceContractArtifact, VOICE_SECRET);
   ({ contract: voice } = await deployVoice.send({ from: admin }));
 
-  // ens_registry arg is irrelevant for balance claims; any value works.
-  const deployVerifier = EthStateVerifierContract.deploy(wallet, admin, new Fr(0), {
-    deployer: admin,
-    salt: new Fr(0x076cn),
-  });
+  // ens_registry + sale_hook/sale_slot are irrelevant for balance claims.
+  const deployVerifier = EthStateVerifierContract.deploy(
+    wallet,
+    admin,
+    new Fr(0),
+    new Fr(0),
+    new Fr(0),
+    { deployer: admin, salt: new Fr(0x076cn) },
+  );
   await wallet.registerContract(await deployVerifier.getInstance(), EthStateVerifierContractArtifact);
   ({ contract: verifier } = await deployVerifier.send({ from: admin }));
   await voice.methods
@@ -152,119 +128,6 @@ afterAll(async () => {
   await network?.stop();
 });
 
-describe("ETH balance claim (MPT account proof in a private circuit)", () => {
-  it("proves >= 100 ETH against an attested state root", async () => {
-    const { proof, capsules } = await buildCapsule(bob);
-    expect(proof.balanceWei).toBeGreaterThan(100n * 10n ** 18n);
-
-    await verifier.methods
-      .attest_state_root(proof.stateRoot)
-      .send({ from: admin });
-
-    await voice.methods
-      .claim(bob, BALANCE_CLAIM_TYPE, new Fr(100n), 0n)
-      .send(claimOpts(bob, capsules));
-
-    const { result: pid } = await voice.methods.get_pseudonym_id(bob).simulate({ from: bob });
-    const { result: attached } = await voice.methods
-      .get_claim(pid, BALANCE_CLAIM_TYPE)
-      .simulate({ from: bob });
-    expect(BigInt(attached.toString())).toBe(100n);
-  });
-
-  it("rejects a threshold above the real balance", async () => {
-    const { proof, capsules } = await buildCapsule(bob);
-    // the chain moved since the first claim — attest the fresh root so the
-    // failure is the balance check, not the root check
-    await verifier.methods
-      .attest_state_root(proof.stateRoot)
-      .send({ from: admin });
-    // anvil funder has ~10k ETH; a million is a lie
-    await expect(
-      voice.methods
-        .claim(bob, BALANCE_CLAIM_TYPE, new Fr(1_000_000n), 0n)
-        .send(claimOpts(bob, capsules)),
-    ).rejects.toThrow(/Balance below claimed threshold/i);
-  });
-
-  // Live Sepolia proof — opt-in via SEPOLIA_TEST_KEY (a funded throwaway key,
-  // NEVER committed). Skipped when unset, so no secret lives in the repo.
-  const SEPOLIA_KEY = process.env.SEPOLIA_TEST_KEY as `0x${string}` | undefined;
-  it.skipIf(!SEPOLIA_KEY)("proves >= 1 ETH for a REAL Sepolia account (live eth_getProof)", async () => {
-    const SEPOLIA_ADDRESS = privateKeyToAccount(SEPOLIA_KEY!).address;
-    const RPCS = [
-      "https://ethereum-sepolia-rpc.publicnode.com",
-      "https://sepolia.drpc.org",
-      "https://1rpc.io/sepolia",
-    ];
-
-    // The admin-attested-root anchor is exactly what makes this testable: the
-    // local Aztec chain has no relation to Sepolia, we just attest its root.
-    let proof;
-    let lastErr: unknown;
-    for (const rpc of RPCS) {
-      try {
-        proof = await fetchAccountProof(rpc, SEPOLIA_ADDRESS as `0x${string}`);
-        break;
-      } catch (err) {
-        lastErr = err;
-      }
-    }
-    if (!proof) throw new Error(`All Sepolia RPCs failed: ${String(lastErr)}`);
-    expect(proof.balanceWei).toBeGreaterThan(10n ** 18n);
-
-    await verifier.methods
-      .attest_state_root(proof.stateRoot)
-      .send({ from: admin });
-
-    const account = privateKeyToAccount(SEPOLIA_KEY!);
-    expect(SEPOLIA_ADDRESS).toMatch(/^0x/);
-    const message = `Voice binds ${bob.toString()}`;
-    const signature = await account.signMessage({ message });
-    const publicKey = await recoverPublicKey({ hash: hashMessage(message), signature });
-    const blob = [
-      ...hexToFields(publicKey.slice(4, 68)),
-      ...hexToFields("0x" + publicKey.slice(68, 132)),
-      ...hexToFields(signature.slice(0, 130)),
-      ...proof.proofFields,
-    ];
-    const capsules = [
-      new Capsule(verifier.address, CAPSULE_SLOT, blob, bob),
-      ...(await nodeCapsules(verifier.address, bob, ACCOUNT_NODE_SEP, proof.accountNodes)),
-    ];
-
-    await voice.methods
-      .claim(bob, BALANCE_CLAIM_TYPE, new Fr(1n), 0n)
-      .send(claimOpts(bob, capsules));
-
-    const { result: pid } = await voice.methods.get_pseudonym_id(bob).simulate({ from: bob });
-    const { result: attached } = await voice.methods
-      .get_claim(pid, BALANCE_CLAIM_TYPE)
-      .simulate({ from: bob });
-    expect(BigInt(attached.toString())).toBe(1n);
-  }, 300_000);
-
-  it("rejects proofs against unattested state roots", async () => {
-    const { proof, capsules } = await buildCapsule(bob);
-    // mine an L1 block so the fresh proof's root differs from the attested one
-    void proof;
-    const tampered = capsules[0].data.slice();
-    tampered[128] = new Fr(tampered[128].toBigInt() ^ 1n); // flip a root limb
-    // Root check runs before the MPT walk, so the tampered root fails first;
-    // node capsules are still supplied so this is the ONLY difference.
-    await expect(
-      voice.methods
-        .claim(bob, BALANCE_CLAIM_TYPE, new Fr(100n), 0n)
-        .send(
-          claimOpts(bob, [
-            new Capsule(verifier.address, CAPSULE_SLOT, tampered, bob),
-            ...capsules.slice(1),
-          ]),
-        ),
-    ).rejects.toThrow(/uninitialized PublicImmutable|root/i);
-  });
-});
-
 // ── Trustless anchor: VoiceAnchor on L1 → L1->L2 message → header proof ────
 
 describe("Trustless anchored root", () => {
@@ -286,10 +149,9 @@ describe("Trustless anchored root", () => {
       await rpc("evm_increaseTime", [36]);
       await rpc("evm_mine", []);
       // any L2 tx makes the automine sequencer produce a block that pulls in
-      // newly finalized L1 messages; a throwaway attestation (fresh random
-      // key each round, so init-once never collides) is the cheapest
-      const junkRoot = Array.from({ length: 4 }, () => Fr.random().toBigInt() % 2n ** 64n);
-      await verifier.methods.attest_state_root(junkRoot).send({ from: admin });
+      // newly finalized L1 messages; re-scheduling the (unchanged) config is the
+      // cheapest admin tx now that attestation is gone.
+      await voice.methods.set_config(CONFIG).send({ from: admin });
     }
     throw new Error("anchor message never became available");
   }
@@ -298,16 +160,17 @@ describe("Trustless anchored root", () => {
   let ethKey: `0x${string}`;
   let ethAddr: `0x${string}`;
   let carol: AztecAddress;
+  // The proofBlock the happy path anchored — reused by the threshold-reject
+  // tests (still anchored, so they fail on the balance/floor asserts, not the
+  // header check).
+  let anchoredProofBlock: bigint;
 
   async function anchoredClaimParts(user: AztecAddress, proofBlock: bigint) {
     const ethAccount = privateKeyToAccount(ethKey);
     const message = `Voice binds ${user.toString()}`;
     const signature = await ethAccount.signMessage({ message });
     const publicKey = await recoverPublicKey({ hash: hashMessage(message), signature });
-    const proof = await fetchAccountProof(network.l1RpcUrl, ethAddr, {
-      anchored: true,
-      blockNumber: proofBlock,
-    });
+    const proof = await fetchAccountProof(network.l1RpcUrl, ethAddr, { blockNumber: proofBlock });
     // Anchor (and prove against) the block whose stateRoot the proof actually
     // roots at — `proofBlock` on a spec-compliant node, `proofBlock + 1` on anvil
     // (see fetchAccountProof). Taking the header of that block keeps the
@@ -369,7 +232,8 @@ describe("Trustless anchored root", () => {
     // a spec-compliant node, proofBlock+1 on anvil) — so fetch it first, then
     // anchor exactly that block. `latest - 2` leaves headroom for the +1 offset.
     const latest = BigInt((await rpc("eth_blockNumber", [])) as string);
-    const { header, capsules, anchorBlockNumber } = await anchoredClaimParts(carol, latest - 2n);
+    anchoredProofBlock = latest - 2n;
+    const { header, capsules, anchorBlockNumber } = await anchoredClaimParts(carol, anchoredProofBlock);
 
     // blockhash(n) needs n < current; anchorBlockNumber ≤ latest-1 < current.
     const anchored = await anchorBlock({
@@ -405,6 +269,33 @@ describe("Trustless anchored root", () => {
       .simulate({ from: carol });
     expect(BigInt(attached.toString())).toBe(100n);
   }, 300_000);
+
+  // Both reject inside the verifier's `verify` (before Voice's claim nullifier),
+  // so reusing carol + the same anchored block is fine — no nullifier is spent.
+  it("rejects a balance claim below the 1 ETH floor", async () => {
+    const { capsules } = await anchoredClaimParts(carol, anchoredProofBlock);
+    await expect(
+      voice.methods.claim(carol, BALANCE_CLAIM_TYPE, new Fr(0n), 0n).send({
+        from: NO_FROM,
+        sendMessagesAs: carol,
+        additionalScopes: [carol, voice.address, verifier.address],
+        capsules,
+      }),
+    ).rejects.toThrow(/Minimum ETH balance claim is 1 ETH/i);
+  }, 120_000);
+
+  it("rejects a threshold above the real balance", async () => {
+    // carol's ETH address holds 150 ETH at the anchored block; a million is a lie.
+    const { capsules } = await anchoredClaimParts(carol, anchoredProofBlock);
+    await expect(
+      voice.methods.claim(carol, BALANCE_CLAIM_TYPE, new Fr(1_000_000n), 0n).send({
+        from: NO_FROM,
+        sendMessagesAs: carol,
+        additionalScopes: [carol, voice.address, verifier.address],
+        capsules,
+      }),
+    ).rejects.toThrow(/Balance below claimed threshold/i);
+  }, 120_000);
 
   it("rejects anchored-mode proofs for headers that were never anchored", async () => {
     // A later block: real header, real proof, but nobody anchored its hash.

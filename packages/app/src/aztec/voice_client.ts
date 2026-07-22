@@ -62,7 +62,6 @@ const loadAdminClient = () => import("./admin_client.ts");
 
 const loadVoiceContract = () => import("@voice/contracts/Voice");
 const loadOrgVerifierContract = () => import("@voice/contracts/OrgVerifier");
-const loadEthVerifierContract = () => import("@voice/contracts/EthVerifier");
 const loadEthStateVerifierContract = () => import("@voice/contracts/EthStateVerifier");
 const loadSshVerifierContract = () => import("@voice/contracts/SshVerifier");
 const loadSshEd25519VerifierContract = () => import("@voice/contracts/SshEd25519Verifier");
@@ -202,10 +201,6 @@ export function claimLabel(info: ClaimInfo | undefined, value: bigint): string {
     case "oidc":
       // Workplace claims prove an employer domain (Google org_jwt / MS org_jwt_ms).
       return `🏢 ${fieldsToString([value])}`;
-    case "eth-address": {
-      const hex = value.toString(16).padStart(40, "0");
-      return `⟠ 0x${hex.slice(0, 4)}…${hex.slice(-4)}`;
-    }
     case "eth-balance":
       return `⟠ ≥ ${value} ETH`;
     case "ens":
@@ -327,15 +322,14 @@ export class VoiceClient {
     // Verifiers are called from Voice.claim / register_with_claim, so the
     // wallet needs each one it might dispatch to.
     const { OrgVerifierContractArtifact } = await loadOrgVerifierContract();
-    const { EthVerifierContractArtifact } = await loadEthVerifierContract();
     const { EthStateVerifierContractArtifact } = await loadEthStateVerifierContract();
     const { SshVerifierContractArtifact } = await loadSshVerifierContract();
     const { SshEd25519VerifierContractArtifact } = await loadSshEd25519VerifierContract();
     const { SshRsaVerifierContractArtifact } = await loadSshRsaVerifierContract();
     const { ZkPassportVerifierContractArtifact } = await loadZkPassportVerifierContract();
     // Every OIDC provider shares the OrgVerifier artifact (one instance each);
-    // the ETH + SSH verifiers have their own. Drive the list off the registry so
-    // widening providers needs no change here.
+    // the ETH-state + SSH verifiers have their own. Drive the list off the
+    // registry so widening providers needs no change here.
     const oidcProviders = deployment.claims
       .filter((c) => c.kind === "oidc" && c.provider)
       .map((c) => c.provider!);
@@ -343,7 +337,6 @@ export class VoiceClient {
       ...oidcProviders.map(
         (p) => [deployment.verifiers[p], OrgVerifierContractArtifact] as const,
       ),
-      [deployment.verifiers.ethAddress, EthVerifierContractArtifact],
       [deployment.verifiers.ethState, EthStateVerifierContractArtifact],
       [deployment.verifiers.ssh, SshVerifierContractArtifact],
       [deployment.verifiers.sshEd25519, SshEd25519VerifierContractArtifact],
@@ -675,49 +668,6 @@ export class VoiceClient {
 
   // ── Ethereum claims ────────────────────────────────────────────────────
 
-  /** Prove ownership of an Ethereum address (EIP-6963 wallet, personal_sign). */
-  async claimEthAddress(
-    provider: Eip1193Provider,
-    onPhase?: (phase: VerifyPhase) => void,
-  ): Promise<string> {
-    onPhase?.("sign");
-    const binding = await signBinding(provider, this.account.toString());
-    const verifier = AztecAddress.fromStringUnsafe(this.deployment.verifiers.ethAddress);
-    onPhase?.("send");
-    await this.voice.methods
-      .claim(this.account, this.claimTypeFor("eth-address"), binding.addressField, 0n)
-      .send({
-        ...this.sponsoredOpts([verifier]),
-        capsules: [new Capsule(verifier, PROOF_CAPSULE_SLOT, binding.signatureFields, this.account)],
-      });
-    return binding.address;
-  }
-
-  /** Claim-gated onboarding with an Ethereum wallet instead of an IdP. */
-  async registerWithEthAddress(
-    name: string,
-    provider: Eip1193Provider,
-    onPhase?: (phase: VerifyPhase) => void,
-  ): Promise<string> {
-    onPhase?.("sign");
-    const binding = await signBinding(provider, this.account.toString());
-    const verifier = AztecAddress.fromStringUnsafe(this.deployment.verifiers.ethAddress);
-    onPhase?.("send");
-    await this.voice.methods
-      .register_with_claim(
-        this.account,
-        stringToFields(name, NAME_FIELDS),
-        this.claimTypeFor("eth-address"),
-        binding.addressField,
-        0n,
-      )
-      .send({
-        ...this.sponsoredOpts([verifier]),
-        capsules: [new Capsule(verifier, PROOF_CAPSULE_SLOT, binding.signatureFields, this.account)],
-      });
-    return binding.address;
-  }
-
   /** Latest L1 block whose hash is anchored on the verifier (or null). */
   async latestAnchoredBlock(): Promise<bigint | null> {
     const { EthStateVerifierContract } = await loadEthStateVerifierContract();
@@ -817,7 +767,7 @@ export class VoiceClient {
       this.deployment.ethRpcUrl,
       this.deployment.ensRegistry as `0x${string}`,
       `${label}.eth`,
-      { anchored: true, blockNumber: block },
+      { blockNumber: block },
     );
     const header = await fetchHeaderRlp(this.deployment.ethRpcUrl, block);
     const verifier = AztecAddress.fromStringUnsafe(this.deployment.verifiers.ethState);
@@ -869,7 +819,7 @@ export class VoiceClient {
       binding.address as `0x${string}`,
       mappingSlot,
       threshold,
-      { anchored: true, blockNumber: block },
+      { blockNumber: block },
     );
     if (tok.balance < threshold) {
       throw new Error(`That wallet holds ${tok.balance} (below the claimed ${threshold})`);
@@ -916,7 +866,7 @@ export class VoiceClient {
       binding.address as `0x${string}`,
       BigInt(this.deployment.saleSlot),
       1n, // any nonzero purchase counts as participation
-      { anchored: true, blockNumber: block },
+      { blockNumber: block },
     );
     if (tok.balance < 1n) {
       throw new Error("That wallet didn't participate in the Aztec token sale");

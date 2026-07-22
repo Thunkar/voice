@@ -10,8 +10,8 @@ fn hex_char(nibble: u8) -> u8 {
 
 /// SshVerifier — proof of control of a GitHub-listed SSH key, verifying a real
 /// `ssh-keygen -Y sign` SSHSIG signature in-circuit. Fully self-sovereign: no
-/// third party, no inner circuit — the same shape as EthVerifier, just P-256 +
-/// SHA-256/SHA-512 instead of secp256k1 + keccak.
+/// third party, no inner circuit — the same self-sovereign shape as the other
+/// signature verifiers, just P-256 + SHA-256/SHA-512 instead of secp256k1 + keccak.
 ///
 /// Currently handles the `ecdsa-sha2-nistp256` (NIST P-256) key type; the
 /// ed25519 curve is a planned second branch in this same contract (one "github"

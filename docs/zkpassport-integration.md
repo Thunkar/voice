@@ -130,13 +130,23 @@ on the org_verifier template.
 
 ---
 
-## Build status (2026-07-22) — self-sovereign, no admin
+## Build status (2026-07-22) — permissionless registry anchoring
 
 Design decisions (with grego): wire **both** claims; **country discloses the
 nationality** (📍 names the country; `claim_value` = packed alpha-3); **bind the
-Aztec account** into the proof; and **zero admin functions** — registry roots
-are anchored *permissionlessly* from Ethereum (the `RegistryAnchor` pattern,
-twin of `VoiceAnchor`), not admin-attested.
+Aztec account** into the proof; and anchor registry roots *permissionlessly*
+from Ethereum (the `RegistryAnchor` pattern, twin of `VoiceAnchor`), not
+admin-attested.
+
+> **Productionization update:** the verifier was reverted to the simpler
+> **`set_portal` mode** — identical to EthStateVerifier/VoiceAnchor. `RegistryAnchor`
+> bakes the L2 recipient at construction (like `VoiceAnchor`), and the verifier
+> binds it once via an admin init-once `set_portal` (the one deploy-circularity
+> accommodation). The earlier call-param/immutable-ctor "zero admin" design was
+> dropped as more complex than it was worth. Root anchoring stays permissionless
+> **and is now Voice-incentivized** via `reward_registry_anchor` (bounty-paid
+> relay, twin of `reward_anchor`). References below to a call-param recipient or
+> an `l1_registry_anchor` ctor arg are superseded by this.
 
 ### Verified facts (bb 5.0.0 / aztec 5.0.1)
 
@@ -179,8 +189,9 @@ twin of `VoiceAnchor`), not admin-attested.
   `set_portal`. **`forge build` green; artifacts committed** (`build:l1` now
   extracts all three via `extract-artifacts.mjs`).
 - **`packages/contracts/verifiers/zkpassport_verifier/`** (`src/main.nr` +
-  `src/commitments.nr`): the no-admin verifier — immutable ctor
-  `(circuit_vk_hash, service_scope, service_subscope, l1_registry_anchor)`,
+  `src/commitments.nr`): ctor `(circuit_vk_hash, service_scope, service_subscope,
+  admin)` with the L1 `RegistryAnchor` bound once via admin `set_portal`
+  (see the productionization note above),
   permissionless `anchor_registry_root` (init-once `valid_cert_roots` /
   `valid_circuit_roots` maps), and `verify()` doing root-membership + scope pin +
   non-salted-nullifier + bind-commitment + per-claim constraint commitment +

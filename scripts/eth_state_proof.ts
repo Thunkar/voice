@@ -58,6 +58,33 @@ function toBytesAndLen(val: bigint): { bytes: number[]; length: number } {
   return { bytes: toBytes(`0x${hex}`), length: hex.length / 2 };
 }
 
+/**
+ * The state root the account proof actually roots at, plus the block whose
+ * header carries it — the block an anchored proof must anchor. Derived from the
+ * proof's root node rather than `block.stateRoot` so it always matches the
+ * returned nodes: a spec-compliant node roots at `block`; anvil's HISTORICAL
+ * eth_getProof roots one block ahead (its per-block state bookkeeping is shifted
+ * by one). `getNext` fetches block N+1 only when the shift is detected.
+ */
+async function anchoredRoot(
+  rootRlp: `0x${string}`,
+  block: { number: bigint; stateRoot: `0x${string}` },
+  getNext: () => Promise<{ number: bigint; stateRoot: `0x${string}` }>,
+): Promise<{ stateRoot: bigint[]; anchorBlockNumber: bigint }> {
+  const rootHash = keccak256(rootRlp);
+  let anchorBlockNumber = block.number;
+  if (rootHash !== block.stateRoot) {
+    const next = await getNext();
+    if (next.stateRoot !== rootHash) {
+      throw new Error(
+        `Account proof root ${rootHash} matches neither block ${block.number} nor ${next.number} stateRoot`,
+      );
+    }
+    anchorBlockNumber = next.number;
+  }
+  return { stateRoot: bytesToU64s(toBytes(rootHash)), anchorBlockNumber };
+}
+
 interface EncodedNode {
   rows: bigint[][]; // 16 x 4 u64 limbs
   rowExist: boolean[];
@@ -140,8 +167,8 @@ export interface AccountProofData {
    * on anvil, whose historical eth_getProof roots one block ahead of the header. */
   anchorBlockNumber: bigint;
   /** Flattened fields for the capsule, in BalanceClaimHints order (after sig) —
-   * state_root ‖ anchored ‖ account ‖ node_length (no node arrays; those ride
-   * per-index capsules built from `accountNodes` via `nodeCapsules`). */
+   * state_root ‖ account ‖ node_length (no node arrays; those ride per-index
+   * capsules built from `accountNodes` via `nodeCapsules`). */
   proofFields: Fr[];
   /** Real account-proof path nodes (81 fields each) for the per-index capsules. */
   accountNodes: Fr[][];
@@ -150,16 +177,16 @@ export interface AccountProofData {
 
 /**
  * Builds the post-signature portion of the BalanceClaimHints capsule:
- * state_root(4) ‖ anchored ‖ account{nonce(8), balance(32), address(20),
- * nonce_length, balance_length, storage_hash(4), code_hash(4)} ‖ nodes(11×81)
- * ‖ node_length. `anchored: true` marks the proof for the trustless-anchor
- * path (blockhash anchored via VoiceAnchor; pair with a header capsule);
- * false for admin-attested roots.
+ * state_root(4) ‖ account{nonce(8), balance(32), address(20), nonce_length,
+ * balance_length, storage_hash(4), code_hash(4)} ‖ nodes(11×81) ‖ node_length.
+ * Always trustless-anchor mode: the state root is proven by opening the block
+ * header (a HeaderHints capsule) against a VoiceAnchor-anchored blockhash, so
+ * `blockNumber` should pin the proof to a block that will be anchored.
  */
 export async function fetchAccountProof(
   rpcUrl: string,
   address: `0x${string}`,
-  opts: { anchored?: boolean; blockNumber?: bigint } = {},
+  opts: { blockNumber?: bigint } = {},
 ): Promise<AccountProofData> {
   const client = createPublicClient({ transport: http(rpcUrl) });
   const block = await client.getBlock(
@@ -180,29 +207,14 @@ export async function fetchAccountProof(
   const nonce = toBytesAndLen(BigInt(proof.nonce));
   const balance = toBytesAndLen(proof.balance);
 
-  // The trie root is the hash of the proof's root node — derive `stateRoot` from
-  // the proof itself, not `block.stateRoot`, so it always matches the returned
-  // `accountNodes`. On a spec-compliant node they're identical; anvil's HISTORICAL
-  // eth_getProof, however, returns a proof rooted at block N+1's state root (its
-  // per-block state bookkeeping is shifted by one), so `block.stateRoot` would
-  // desync the in-circuit root check. `anchorBlockNumber` is the block whose
-  // header actually carries this root — the block an anchored proof must anchor.
-  const rootHash = keccak256(proof.accountProof[0]);
-  let anchorBlockNumber = block.number;
-  if (rootHash !== block.stateRoot) {
-    const next = await client.getBlock({ blockNumber: block.number + 1n });
-    if (next.stateRoot !== rootHash) {
-      throw new Error(
-        `Account proof root ${rootHash} matches neither block ${block.number} nor ${next.number} stateRoot`,
-      );
-    }
-    anchorBlockNumber = next.number;
-  }
-  const stateRoot = bytesToU64s(toBytes(rootHash));
+  const { stateRoot, anchorBlockNumber } = await anchoredRoot(
+    proof.accountProof[0],
+    block,
+    () => client.getBlock({ blockNumber: block.number + 1n }),
+  );
 
   const fields: (bigint | number | boolean)[] = [
     ...stateRoot,
-    opts.anchored ?? false,
     // Account, in Noir struct order
     ...padTo(nonce.bytes, 8),
     ...padTo(balance.bytes, 32),
@@ -338,9 +350,11 @@ function accountFields(
 export interface EnsProofData {
   stateRoot: bigint[];
   blockNumber: bigint;
+  /** Block whose header carries `stateRoot` — the block to anchor (see anchoredRoot). */
+  anchorBlockNumber: bigint;
   node: `0x${string}`;
-  /** EnsAccountHints fields (capsule slot 2): state_root ‖ anchored ‖ registry
-   * account ‖ account_node_length (nodes ride per-index capsules). */
+  /** EnsAccountHints fields (capsule slot 2): state_root ‖ registry account ‖
+   * account_node_length (nodes ride per-index capsules). */
   accountFields: Fr[];
   /** EnsStorageHints fields AFTER the signature (capsule slot 3). */
   storageFields: Fr[];
@@ -355,14 +369,14 @@ export interface EnsProofData {
  * whose `records` mapping is at slot 0 (owner at offset 0) — the layout the
  * EthStateVerifier ENS claim proves. Read-only: works against any registry with
  * that layout (our Sepolia MockEnsRegistry, or a local one the tests plant).
- * `blockNumber` pins the proof to a specific (e.g. anchored) block; `anchored`
- * marks it for the trustless-anchor path (pair with a header capsule).
+ * `blockNumber` pins the proof to the block that will be anchored (the state
+ * root is always proven by opening that block's header — trustless-anchor mode).
  */
 export async function buildEnsProof(
   rpcUrl: string,
   registry: `0x${string}`,
   name: string,
-  opts: { anchored?: boolean; blockNumber?: bigint } = {},
+  opts: { blockNumber?: bigint } = {},
 ): Promise<EnsProofData> {
   const label = name.replace(/\.eth$/, "");
   const node = namehash(name);
@@ -385,7 +399,11 @@ export async function buildEnsProof(
     throw new Error(`ENS proof too deep: acct ${acctPathLen}, storage ${storagePathLen}`);
   }
 
-  const stateRoot = bytesToU64s(toBytes(block.stateRoot));
+  const { stateRoot, anchorBlockNumber } = await anchoredRoot(
+    proof.accountProof[0],
+    block,
+    () => client.getBlock({ blockNumber: block.number + 1n }),
+  );
   const ownerVal = toBytesAndLen(BigInt(proof.storageProof[0].value));
   const labelBytes = Array.from(new TextEncoder().encode(label));
   if (labelBytes.length > 31) throw new Error("ENS label too long");
@@ -393,10 +411,9 @@ export async function buildEnsProof(
   const toFr = (arr: (bigint | number | boolean)[]) =>
     arr.map((f) => new Fr(typeof f === "boolean" ? (f ? 1n : 0n) : BigInt(f)));
 
-  // EnsAccountHints (slot 2): state_root, anchored, registry account, node count.
+  // EnsAccountHints (slot 2): state_root, registry account, node count.
   const accountCapsule: (bigint | number | boolean)[] = [
     ...stateRoot,
-    opts.anchored ?? false,
     ...accountFields(proof, registry),
     acctPathLen,
   ];
@@ -413,6 +430,7 @@ export async function buildEnsProof(
   return {
     stateRoot,
     blockNumber: block.number,
+    anchorBlockNumber,
     node,
     accountFields: toFr(accountCapsule),
     storageFields: toFr(storageCapsule),
@@ -432,7 +450,7 @@ export async function fetchEnsProof(
   registry: `0x${string}`,
   name: string,
   owner: `0x${string}`,
-  opts: { anchored?: boolean } = {},
+  opts: { blockNumber?: bigint } = {},
 ): Promise<EnsProofData> {
   const node = namehash(name);
   const slotKey = keccak256(concatHex([node, pad("0x0")]));
@@ -463,6 +481,8 @@ export async function fetchEnsProof(
 export interface TokenBalanceProofData {
   stateRoot: bigint[];
   blockNumber: bigint;
+  /** Block whose header carries `stateRoot` — the block to anchor (see anchoredRoot). */
+  anchorBlockNumber: bigint;
   /** BalanceClaimHints fields AFTER the signature (capsule slot 1) — here the
    * account is the *token contract*, not an EOA. */
   accountFields: Fr[];
@@ -480,7 +500,8 @@ export interface TokenBalanceProofData {
  * Fetch + encode an ERC-20/721 balance proof: `balanceOf[holder] >= threshold`
  * at `balanceOf` mapping slot `mappingSlot`. Read-only — works against any real
  * token (our Sepolia TestToken/TestNFT at slot 0, or a mainnet token if you know
- * its slot). `blockNumber` pins the proof to a specific (anchored) block.
+ * its slot). `blockNumber` pins the proof to the block that will be anchored
+ * (the state root is always proven by opening that block's header).
  */
 export async function buildTokenProof(
   rpcUrl: string,
@@ -488,7 +509,7 @@ export async function buildTokenProof(
   holder: `0x${string}`,
   mappingSlot: bigint,
   threshold: bigint,
-  opts: { anchored?: boolean; blockNumber?: bigint } = {},
+  opts: { blockNumber?: bigint } = {},
 ): Promise<TokenBalanceProofData> {
   // Solidity mapping(address=>uint) at `mappingSlot`:
   //   slot = keccak(pad32(holder) ‖ pad32(mappingSlot))
@@ -510,17 +531,20 @@ export async function buildTokenProof(
     throw new Error(`Token proof too deep: acct ${acctPathLen}, storage ${storagePathLen}`);
   }
 
-  const stateRoot = bytesToU64s(toBytes(block.stateRoot));
+  const { stateRoot, anchorBlockNumber } = await anchoredRoot(
+    proof.accountProof[0],
+    block,
+    () => client.getBlock({ blockNumber: block.number + 1n }),
+  );
   const balanceVal = toBytesAndLen(BigInt(proof.storageProof[0].value));
 
   const toFr = (arr: (bigint | number | boolean)[]) =>
     arr.map((f) => new Fr(typeof f === "boolean" ? (f ? 1n : 0n) : BigInt(f)));
 
-  // BalanceClaimHints tail (slot 1, after the signature): state_root, anchored,
-  // token account, node count.
+  // BalanceClaimHints tail (slot 1, after the signature): state_root, token
+  // account, node count.
   const accountCapsule: (bigint | number | boolean)[] = [
     ...stateRoot,
-    opts.anchored ?? false,
     ...accountFields(proof, token),
     acctPathLen,
   ];
@@ -536,6 +560,7 @@ export async function buildTokenProof(
   return {
     stateRoot,
     blockNumber: block.number,
+    anchorBlockNumber,
     accountFields: toFr(accountCapsule),
     storageFields: toFr(storageCapsule),
     accountNodes: parseNodes(proof.accountProof),
@@ -557,7 +582,7 @@ export async function fetchTokenBalanceProof(
   mappingSlot: bigint,
   amount: bigint,
   threshold: bigint,
-  opts: { anchored?: boolean } = {},
+  opts: { blockNumber?: bigint } = {},
 ): Promise<TokenBalanceProofData> {
   const slotKey = keccak256(concatHex([pad(holder), pad(toHex(mappingSlot))]));
   const rpc = async (method: string, params: unknown[]) => {

@@ -219,9 +219,6 @@ total_burned: {
     /** get_verifier(claim_type: field) */
     get_verifier: ((claim_type: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** grant(user: struct, amount: integer) */
-    grant: ((user: AztecAddressLike, amount: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
-
     /** is_registered(pseudonym_id: field) */
     is_registered: ((pseudonym_id: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
@@ -242,6 +239,9 @@ total_burned: {
 
     /** reward_anchor(user: struct, rate_slot: integer, block_number: field, block_hash_hi: field, block_hash_lo: field, message_leaf_index: field) */
     reward_anchor: ((user: AztecAddressLike, rate_slot: (bigint | number), block_number: FieldLike, block_hash_hi: FieldLike, block_hash_lo: FieldLike, message_leaf_index: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+
+    /** reward_registry_anchor(user: struct, rate_slot: integer, cert_root: field, circuit_root: field, message_leaf_index: field) */
+    reward_registry_anchor: ((user: AztecAddressLike, rate_slot: (bigint | number), cert_root: FieldLike, circuit_root: FieldLike, message_leaf_index: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** set_config(new_config: struct) */
     set_config: ((new_config: { post_price: (bigint | number), reply_price: (bigint | number), upvote_price: (bigint | number), author_share_bps: (bigint | number), register_grant: (bigint | number), wei_per_db: (bigint | number) }) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;

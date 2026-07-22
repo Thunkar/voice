@@ -27,7 +27,6 @@ export type OidcCircuit = "org_jwt" | "org_jwt_ms";
 export type ClaimKind =
   | "mock"
   | "oidc"
-  | "eth-address"
   | "eth-balance"
   | "ens"
   | "erc20"
@@ -63,7 +62,6 @@ export interface Deployment {
   salt: string;
   contractAddress: string;
   verifiers: Record<OidcProviderName, string> & {
-    ethAddress: string;
     ethState: string;
     ssh: string;
     sshEd25519: string;

@@ -198,26 +198,6 @@ export class AdminClient {
     await this.voice.methods.set_config(config).send(this.sendOpts());
   }
 
-  /** Attest an L1 state root (cross-chain trust anchor). `0x` + 64 hex. */
-  async attestStateRoot(rootHex: string): Promise<void> {
-    const clean = rootHex.trim().replace(/^0x/, "").padStart(64, "0");
-    if (!/^[0-9a-fA-F]{64}$/.test(clean)) throw new Error("State root must be 32 bytes of hex");
-    // Same little-endian-per-u64 limb convention as the MPT module.
-    const limbs = Array.from({ length: 4 }, (_, i) => {
-      let limb = 0n;
-      for (let j = 7; j >= 0; j--) {
-        limb = (limb << 8n) | BigInt(parseInt(clean.slice((i * 8 + j) * 2, (i * 8 + j) * 2 + 2), 16));
-      }
-      return limb;
-    });
-    const { EthStateVerifierContract } = await loadEthStateVerifier();
-    const verifier = EthStateVerifierContract.at(
-      AztecAddress.fromStringUnsafe(this.deployment.verifiers.ethState),
-      this.wallet,
-    );
-    await verifier.methods.attest_state_root(limbs).send(this.sendOpts());
-  }
-
   /** Relay an anchored L1 blockhash into the verifier (permissionless; the
    * admin account just pays the fee). */
   async relayAnchor(args: {
@@ -271,14 +251,5 @@ export class AdminClient {
     await this.voice.methods
       .set_verifier(claimType, AztecAddress.fromStringUnsafe(verifier), reward)
       .send(this.sendOpts());
-  }
-
-  /** Dev faucet: mint dB to an account. */
-  async grant(user: string, amount: bigint): Promise<void> {
-    const to = AztecAddress.fromStringUnsafe(user);
-    await this.voice.methods.grant(to, amount).send({
-      ...this.sendOpts(),
-      additionalScopes: [to],
-    });
   }
 }

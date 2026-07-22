@@ -300,10 +300,6 @@ export default function App() {
         void runClaim(claimTypeOf("oidc", provider), "Register", `@${name}`, (onPhase) =>
           client!.registerWithOidc(name, provider, onPhase),
         ),
-      onEthAddress: (provider) =>
-        void runClaim(claimTypeOf("eth-address"), "Register", `@${name}`, (onPhase) =>
-          client!.registerWithEthAddress(name, provider, onPhase),
-        ),
       onEthBalance: (provider, threshold) =>
         void runClaim(claimTypeOf("eth-balance"), "Register", `@${name}`, (onPhase) =>
           client!.claimEthBalance(provider, threshold, onPhase, name),
@@ -576,10 +572,6 @@ export default function App() {
                   onOidc: (provider) =>
                     void runClaim(claimTypeOf("oidc", provider), "Verify 🏢", "workplace", (onPhase) =>
                       client.verifyOidc(provider, onPhase),
-                    ),
-                  onEthAddress: (provider) =>
-                    void runClaim(claimTypeOf("eth-address"), "Verify", "ETH address", (onPhase) =>
-                      client.claimEthAddress(provider, onPhase),
                     ),
                   onEthBalance: (provider, threshold) =>
                     void runClaim(claimTypeOf("eth-balance"), "Verify", "ETH balance", (onPhase) =>
