@@ -7,7 +7,7 @@
  * executes only what's missing in dependency order — idempotently and resumably. The framework
  * never reads the environment; callers pipe in secrets and config.
  */
-export { runDeployment } from "./runner.ts";
+export { runDeployment, AbortDeploymentError } from "./runner.ts";
 export { consoleReporter } from "./reporter.ts";
 export type {
   DeployReporter,

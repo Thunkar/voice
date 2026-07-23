@@ -61,6 +61,22 @@ export const handle = style({
   padding: "6px 12px",
 });
 
+/** Click-to-copy chip for the connected account address. Mono like `handle`,
+ * but visibly interactive (pointer + accent hover). */
+export const addressButton = style({
+  fontFamily: vars.font.mono,
+  fontSize: "12px",
+  fontWeight: 600,
+  color: vars.color.muted,
+  background: vars.color.surface,
+  border: `1px solid ${vars.color.border}`,
+  borderRadius: "999px",
+  padding: "6px 12px",
+  cursor: "pointer",
+  ":hover": { color: vars.color.text, borderColor: vars.color.accent },
+  ":focus-visible": { outline: "none", borderColor: vars.color.accent },
+});
+
 export const org = style({
   fontFamily: vars.font.mono,
   fontSize: "12px",
@@ -81,6 +97,22 @@ export const badge = style({
   border: `1px solid ${vars.color.border}`,
   borderRadius: "999px",
   padding: "6px 12px",
+});
+
+/** "collect N dB" — appears when you have uncollected earnings. Accent-outlined
+ * to read as an action, distinct from the filled balance pill. */
+export const collect = style({
+  fontFamily: vars.font.mono,
+  fontSize: "13px",
+  fontWeight: 700,
+  color: vars.color.accent,
+  background: "transparent",
+  border: `1px solid ${vars.color.accent}`,
+  borderRadius: "999px",
+  padding: "5px 12px",
+  cursor: "pointer",
+  ":hover": { background: vars.color.accent, color: vars.color.accentText },
+  ":focus-visible": { outline: "none", background: vars.color.accent, color: vars.color.accentText },
 });
 
 export const balance = style({

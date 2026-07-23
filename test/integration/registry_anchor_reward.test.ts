@@ -119,6 +119,7 @@ beforeAll(async () => {
     new Fr(1),
     new Fr(2),
     new Fr(3),
+    new Fr(0), // accepted_nullifier_type: NON_SALTED (unused by the anchor-reward path)
     admin,
     { deployer: admin, salt: new Fr(0x07a2n) },
   );

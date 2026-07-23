@@ -4,8 +4,12 @@
  * both fully sponsored by the Voice contract.
  *
  *   thunkar: onboard → post
- *   grego:   onboard → sees the post → upvotes it anonymously
- *   thunkar: sees the upvote land
+ *   grego:   onboard → sees the post → opens the upvote picker
+ *
+ * Upvotes now require flashing a claim (mandatory attribution), so a freshly
+ * grant-registered user with no badge can't upvote — the picker tells them to
+ * prove a claim first. The attributed-upvote + auto-collect happy path lives in
+ * org_claim.spec.ts, where the upvoter actually holds a badge.
  */
 import { test, expect, type Page, type BrowserContext } from "@playwright/test";
 
@@ -26,7 +30,7 @@ async function onboard(page: Page, handle: string) {
   await expect(page.getByTestId("balance")).toHaveText("100 dB", { timeout: 120_000 });
 }
 
-test("two users: register, post, anonymous upvote — all sponsored", async ({ browser }) => {
+test("two users: register, post, cross-user visibility — all sponsored", async ({ browser }) => {
   // ── thunkar registers and posts ──────────────────────────────────
   const ctxA: BrowserContext = await browser.newContext();
   const thunkar = await ctxA.newPage();
@@ -48,24 +52,16 @@ test("two users: register, post, anonymous upvote — all sponsored", async ({ b
 
   const seenPost = grego.getByTestId("post").filter({ hasText: POST_TEXT });
   await expect(seenPost).toBeVisible({ timeout: 60_000 });
-  await seenPost.getByTestId("upvote-button").click();
-  await expect(seenPost.getByTestId("upvote-button")).toHaveText(/▲ 1/, {
-    timeout: 120_000,
-  });
-  await expect(grego.getByTestId("balance")).toHaveText("98 dB", { timeout: 60_000 });
-  // One upvote per account: the button stays disabled after.
-  await expect(seenPost.getByTestId("upvote-button")).toBeDisabled();
 
-  // ── thunkar sees the upvote and collects the earnings ────────────
-  await expect(myPost.getByTestId("upvote-button")).toHaveText(/▲ 1/, {
-    timeout: 60_000,
-  });
-  const collectButton = myPost.getByTestId("sweep-button");
-  await expect(collectButton).toHaveText("collect 1 dB", { timeout: 60_000 });
-  await collectButton.click();
-  // 90 dB after the post + 1 dB swept from the upvote pot.
-  await expect(thunkar.getByTestId("balance")).toHaveText("91 dB", { timeout: 120_000 });
-  await expect(collectButton).not.toBeVisible();
+  // grego has no badge, so they can't upvote: opening the picker prompts them to
+  // prove a claim first, and there's no confirm button (attribution is required).
+  await seenPost.getByTestId("upvote-button").click();
+  const picker = seenPost.getByTestId("attribution-picker");
+  await expect(picker).toBeVisible();
+  await expect(picker).toContainText("Prove a claim to upvote");
+  await expect(seenPost.getByTestId("upvote-confirm")).toHaveCount(0);
+  // Nothing was spent — the upvote never happened.
+  await expect(grego.getByTestId("balance")).toHaveText("100 dB");
 
   await ctxA.close();
   await ctxB.close();

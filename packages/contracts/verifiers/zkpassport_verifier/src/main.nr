@@ -85,9 +85,12 @@ pub contract ZkPassportVerifier {
     global PI_PARAM_COMMITMENT_1: u32 = 6;
     global PI_NULLIFIER_TYPE: u32 = 7;
     global PI_SCOPED_NULLIFIER: u32 = 8;
-    /// Non-salted nullifier (deterministic per passport). Salted (vOPRF)
-    /// nullifiers are a future upgrade; v1 requires non-salted.
-    global NULLIFIER_TYPE_NON_SALTED: Field = 0;
+    // zkPassport NullifierType values (matches `@zkpassport/utils`): 0 non-salted,
+    // 1 salted (vOPRF), 2 non-salted-mock, 3 salted-mock. Real passports emit 0
+    // (or 1 on vOPRF); ZKR *sandbox* passports emit the mock twin (+2). The
+    // accepted type is a constructor arg (`accepted_nullifier_type`) so one
+    // contract serves prod (0), dev/sandbox (2), and a future vOPRF switch (1/3)
+    // without a code change — see the constructor.
 
     /// The well-known secret for consuming registry-anchor messages: anchoring
     /// is permissionless, so the "secret" is a public constant and RegistryAnchor
@@ -118,6 +121,9 @@ pub contract ZkPassportVerifier {
         circuit_vk_hash: PublicImmutable<Field, Context>,
         service_scope: PublicImmutable<Field, Context>,
         service_subscope: PublicImmutable<Field, Context>,
+        // The zkPassport NullifierType this verifier accepts (see the NullifierType
+        // note above): 0 prod non-salted, 2 dev/sandbox mock, 1/3 for vOPRF later.
+        accepted_nullifier_type: PublicImmutable<Field, Context>,
         // The L1 RegistryAnchor this verifier accepts root messages from. Bound
         // once via `set_portal` (admin, init-once): RegistryAnchor bakes this
         // contract's address as its L2 recipient, so it can't be deployed until
@@ -137,12 +143,17 @@ pub contract ZkPassportVerifier {
         circuit_vk_hash: Field,
         service_scope: Field,
         service_subscope: Field,
+        // Accepted zkPassport NullifierType: 0 (non-salted) for real passports,
+        // 2 (non-salted-mock) for a ZKR sandbox/dev deploy, 1/3 once Voice moves
+        // to vOPRF (salted). Pinned at deploy; `verify` asserts the proof matches.
+        accepted_nullifier_type: Field,
         admin: AztecAddress,
     ) {
         self.storage.admin.initialize(admin);
         self.storage.circuit_vk_hash.initialize(circuit_vk_hash);
         self.storage.service_scope.initialize(service_scope);
         self.storage.service_subscope.initialize(service_subscope);
+        self.storage.accepted_nullifier_type.initialize(accepted_nullifier_type);
     }
 
     /// Point this verifier at the L1 RegistryAnchor. Init-once, admin-only — see
@@ -248,10 +259,12 @@ pub contract ZkPassportVerifier {
             "Wrong service subscope",
         );
 
-        // 3) Non-salted, non-zero scoped nullifier (the per-passport unique_id).
+        // 3) Nullifier type must be the one this verifier was deployed to accept
+        //    (prod 0 / sandbox 2 / vOPRF 1/3 — a constructor arg), and the scoped
+        //    nullifier (the per-passport unique_id) must be non-zero.
         assert(
-            public_inputs[PI_NULLIFIER_TYPE] == NULLIFIER_TYPE_NON_SALTED,
-            "Only non-salted nullifiers supported",
+            public_inputs[PI_NULLIFIER_TYPE] == self.storage.accepted_nullifier_type.read(),
+            "Unexpected nullifier type",
         );
         let scoped_nullifier = public_inputs[PI_SCOPED_NULLIFIER];
         assert(scoped_nullifier != 0, "Zero scoped nullifier");

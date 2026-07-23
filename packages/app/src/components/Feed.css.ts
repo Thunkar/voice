@@ -130,10 +130,50 @@ export const anon = style({
   color: vars.color.muted,
 });
 
-export const collect = style({
-  display: "inline-flex",
+/** Anchor for the attribution popover so it sits under the upvote button. */
+export const upvoteWrap = style({ position: "relative", display: "inline-flex" });
+
+/** The "upvote as…" badge picker: a small popover of the viewer's claims. */
+export const picker = style({
+  position: "absolute",
+  top: "calc(100% + 6px)",
+  left: 0,
+  zIndex: 10,
+  minWidth: "200px",
+  display: "flex",
+  flexDirection: "column",
+  gap: "8px",
+  padding: "10px",
+  background: vars.color.surface,
+  border: `1px solid ${vars.color.border}`,
+  borderRadius: vars.radius.sm,
+  boxShadow: "0 6px 24px rgba(0, 0, 0, 0.25)",
+});
+
+export const pickerHead = style({
+  fontFamily: vars.font.mono,
+  fontSize: "11px",
+  color: vars.color.muted,
+});
+
+export const pickerRow = style({
+  display: "flex",
   alignItems: "center",
-  gap: "6px",
+  gap: "8px",
+  fontFamily: vars.font.mono,
+  fontSize: "12px",
+  color: vars.color.text,
+  cursor: "pointer",
+});
+
+export const pickerEmpty = style({
+  fontFamily: vars.font.mono,
+  fontSize: "12px",
+  color: vars.color.muted,
+});
+
+export const pickerConfirm = style({
+  marginTop: "2px",
   background: vars.color.accent,
   border: "none",
   borderRadius: "999px",
@@ -142,4 +182,6 @@ export const collect = style({
   fontSize: "12px",
   fontWeight: 700,
   padding: "6px 12px",
+  cursor: "pointer",
+  selectors: { "&:disabled": { opacity: 0.5, cursor: "not-allowed" } },
 });

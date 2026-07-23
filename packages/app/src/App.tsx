@@ -22,6 +22,9 @@ import { JobTray } from "./components/JobTray.tsx";
 import * as css from "./App.css.ts";
 
 const POLL_MS = 5000;
+/** How long to keep a just-sent post on screen while waiting for its confirmed
+ * event to be indexed, before giving up if it never appears. */
+const GHOST_TTL_MS = 60_000;
 
 const PHASE_LABEL: Record<string, string> = {
   connect: "connecting to the node…",
@@ -67,6 +70,34 @@ const CLAIM_PHASE_STEP: Record<string, number> = {
  *   - a post being upvoted is marked `upvotedByMe` (immediate button feedback;
  *     the count catches up on the next poll — no optimistic count flicker).
  */
+/** An optimistic feed entry built from a post job. `pending` drives the
+ * "sending…" affordance: true while the tx is in flight, false for a "ghost"
+ * (already sent, just waiting for the confirmed event to be indexed). */
+function optimisticPost(job: Job, profile: Profile | null, pending: boolean): FeedPost {
+  return {
+    // The message_id is computed lazily by the queue, so it may not be set yet —
+    // key those by a synthetic id (derived from the job id) so they still render.
+    messageId: job.intent.messageId
+      ? BigInt(job.intent.messageId)
+      : -BigInt("0x" + job.id.replace(/-/g, "").slice(0, 12)),
+    pseudonymId: profile?.pseudonymId ?? 0n,
+    author: profile?.name ?? "you",
+    authorBadges: [],
+    content: job.intent.content ?? "",
+    parentId: BigInt(job.intent.parentId ?? "0"),
+    nonce: 0n,
+    upvotes: 0,
+    attributions: [],
+    earnings: 0n,
+    blockNumber: Number.MAX_SAFE_INTEGER, // sorts to the top
+    timestamp: job.createdAt,
+    txHash: job.txHash ?? "",
+    mine: true,
+    upvotedByMe: false,
+    pending,
+  };
+}
+
 function withOptimistic(feed: FeedPost[], pending: Job[], profile: Profile | null): FeedPost[] {
   const confirmed = new Set(feed.map((p) => p.messageId.toString()));
   const beingUpvoted = new Set(
@@ -76,30 +107,9 @@ function withOptimistic(feed: FeedPost[], pending: Job[], profile: Profile | nul
     beingUpvoted.has(p.messageId.toString()) ? { ...p, upvotedByMe: true } : p,
   );
   const optimisticPosts: FeedPost[] = pending
-    // Show a pending post until its confirmed entry appears. The message_id is
-    // computed lazily by the queue, so it may not be set yet — key those by a
-    // synthetic id (derived from the job id) so they still render.
+    // Show a pending post until its confirmed entry appears.
     .filter((j) => j.kind === "post" && !(j.intent.messageId && confirmed.has(j.intent.messageId)))
-    .map((j) => ({
-      messageId: j.intent.messageId
-        ? BigInt(j.intent.messageId)
-        : -BigInt("0x" + j.id.replace(/-/g, "").slice(0, 12)),
-      pseudonymId: profile?.pseudonymId ?? 0n,
-      author: profile?.name ?? "you",
-      authorBadges: [],
-      content: j.intent.content ?? "",
-      parentId: BigInt(j.intent.parentId ?? "0"),
-      nonce: 0n,
-      upvotes: 0,
-      attributions: [],
-      earnings: 0n,
-      blockNumber: Number.MAX_SAFE_INTEGER, // sorts to the top
-      timestamp: j.createdAt,
-      txHash: j.txHash ?? "",
-      mine: true,
-      upvotedByMe: false,
-      pending: true,
-    }));
+    .map((j) => optimisticPost(j, profile, true));
   return [...optimisticPosts, ...marked];
 }
 
@@ -146,6 +156,13 @@ export default function App() {
   const jobs = useSyncExternalStore(jobQueue.subscribe, jobQueue.getSnapshot);
 
   const refreshing = useRef(false);
+  // Just-sent posts kept on screen until the confirmed feed catches up (see the
+  // ghost-post retention in the render body). message_id → { post, captured-at }.
+  const ghosts = useRef<Map<string, { post: FeedPost; at: number }>>(new Map());
+  // Nonces of your own posts that currently hold an uncollected pot — folded
+  // into the next post/upvote and collected by the "collect all" button.
+  // Assigned in the render body; read at action time so it's always current.
+  const collectNonces = useRef<string[]>([]);
   const refresh = useCallback(async () => {
     if (!client || refreshing.current) return;
     refreshing.current = true;
@@ -204,38 +221,51 @@ export default function App() {
     const nonce = Fr.random();
     jobQueue.enqueue(
       "post",
-      { content, parentId: "0", nonce: nonce.toString() },
+      { content, parentId: "0", nonce: nonce.toString(), sweepNonces: collectNonces.current },
       "Post",
       content.slice(0, 48),
     );
   }, []);
 
+  // The viewer's claims that can be flashed on an upvote (value != 0 = attached).
+  const attributableClaims = useMemo(
+    () =>
+      (profile?.claims ?? [])
+        .filter((c) => c.value !== 0n)
+        .map((c) => ({ type: BigInt(c.info.type), value: c.value, label: c.label ?? "" })),
+    [profile],
+  );
+
   const doUpvote = useCallback(
-    (messageId: bigint, attributed: boolean) => {
-      const attr =
-        attributed && profile?.orgClaim
-          ? { type: profile.orgClaim.type, value: profile.orgClaim.value }
-          : undefined;
+    (messageId: bigint, attributions: { type: bigint; value: bigint }[]) => {
+      if (attributions.length === 0) return; // attribution is mandatory
       jobQueue.enqueue(
         "upvote",
         {
           messageId: messageId.toString(),
-          attributionType: (attr?.type ?? 0n).toString(),
-          attributionValue: (attr?.value ?? 0n).toString(),
+          attributions: attributions.map((a) => ({
+            type: a.type.toString(),
+            value: a.value.toString(),
+          })),
+          sweepNonces: collectNonces.current,
         },
-        attr ? "Upvote 🏢" : "Upvote",
+        attributions.length > 1 ? `Upvote ×${attributions.length}` : "Upvote",
         `post ${messageId.toString().slice(0, 8)}…`,
       );
     },
-    [profile],
+    [],
   );
 
-  const doSweep = useCallback((messageId: bigint, nonce: bigint, amount: bigint) => {
+  // Collect all your uncollected pots in one sponsored tx (the header button).
+  // For when you're at 0 balance and can't take an action to fold the collect in.
+  const doCollectAll = useCallback(() => {
+    const nonces = collectNonces.current;
+    if (nonces.length === 0) return;
     jobQueue.enqueue(
       "sweep",
-      { sweepNonce: nonce.toString(), amount: amount.toString(), messageId: messageId.toString() },
+      { sweepNonces: nonces },
       "Collect",
-      `${amount.toString()} dB`,
+      `${nonces.length} post${nonces.length > 1 ? "s" : ""}`,
     );
   }, []);
 
@@ -257,6 +287,11 @@ export default function App() {
       const onPhase = (p: VerifyPhase) => {
         setVerifyPhase(p);
         job.setPhase(CLAIM_PHASE_LABEL[p] ?? p, CLAIM_PHASE_STEP[p]);
+        // zkPassport: "send" is the SDK's last phase — the phone has returned the
+        // proof, so its job is done. Dismiss the QR/spinner modal now and let the
+        // claim tx finish in the job tray + toast, exactly like every other claim.
+        // (No-op for non-zkPassport flows, where zkpUrl is already null.)
+        if (p === "send") setZkpUrl(null);
       };
       try {
         // Tag the claim's own tx with the job id so the wallet's real tx-phase
@@ -377,8 +412,45 @@ export default function App() {
       !(j.kind === "post" && j.intent.messageId && confirmedIds.has(j.intent.messageId)),
   );
   const mergedFeed = withOptimistic(feed, pendingActions, profile);
+
+  // Your uncollected pots (own confirmed posts with earnings). `collectNonces`
+  // feeds the folded-in collect on your next post/upvote; `pendingEarnings`
+  // drives the header "collect" button.
+  const myPots = feed.filter((p) => p.mine && p.earnings > 0n);
+  const pendingEarnings = myPots.reduce((sum, p) => sum + p.earnings, 0n);
+  collectNonces.current = myPots.map((p) => p.nonce.toString());
+
+  // Ghost posts: a just-sent post's optimistic entry is dropped the moment its
+  // job leaves the in-flight states, but the confirmed event can take another
+  // poll or two to be indexed — leaving a gap where the message vanishes. Keep a
+  // "ghost" of any done-but-unconfirmed post on screen until the feed shows it,
+  // discarding it only after GHOST_TTL_MS if it never appears. The store is a ref
+  // (so a ghost outlives its auto-dismissed queue job) updated here in render (so
+  // there's never a frame without the message). Removal is confirmation-driven.
+  const ghostStore = ghosts.current;
+  const nowMs = Date.now();
+  for (const j of jobs) {
+    if (
+      j.kind === "post" &&
+      j.status === "done" &&
+      j.intent.messageId &&
+      !confirmedIds.has(j.intent.messageId) &&
+      !ghostStore.has(j.intent.messageId)
+    ) {
+      ghostStore.set(j.intent.messageId, { post: optimisticPost(j, profile, false), at: nowMs });
+    }
+  }
+  for (const [messageId, ghost] of ghostStore) {
+    if (confirmedIds.has(messageId) || nowMs - ghost.at > GHOST_TTL_MS) ghostStore.delete(messageId);
+  }
+  const shownIds = new Set(mergedFeed.map((p) => p.messageId.toString()));
+  const ghostPosts = [...ghostStore.values()]
+    .map((g) => g.post)
+    .filter((p) => !shownIds.has(p.messageId.toString()));
+
+  const fullFeed = [...ghostPosts, ...mergedFeed];
   const visibleFeed =
-    authorFilter === null ? mergedFeed : mergedFeed.filter((p) => p.pseudonymId === authorFilter);
+    authorFilter === null ? fullFeed : fullFeed.filter((p) => p.pseudonymId === authorFilter);
   // In-flight registration: the local faucet path (a `register` job) or a
   // claim-gated path (OIDC/ETH, which runs inline via verifyPhase while there's
   // still no profile). Either way we move the user off the form and onto the
@@ -406,6 +478,10 @@ export default function App() {
     );
   }
 
+  // While `zkpUrl` is up we're in a ZKPassport flow, so `verifyPhase` carries the
+  // ZkPassportPhase: request (QR shown, waiting) → scan (phone opened the request)
+  // → prove (phone generating the proof) → send (proof received, claim tx runs).
+  const zkpWaiting = verifyPhase === null || verifyPhase === "request";
   const zkpModal =
     zkpUrl !== null ? (
       <div
@@ -431,14 +507,27 @@ export default function App() {
             textAlign: "center",
           }}
         >
-          <h3 style={{ margin: "0 0 12px" }}>Scan with the ZKPassport app</h3>
-          <div style={{ background: "#fff", padding: 8, display: "inline-block", borderRadius: 8 }}>
-            <QRCodeSVG value={zkpUrl} size={232} />
-          </div>
-          <p style={{ fontSize: 13, opacity: 0.7, margin: "12px 0 0" }}>
-            Open ZKPassport on your phone and scan this — or{" "}
-            <a href={zkpUrl}>tap here</a> if this is that device.
-          </p>
+          {zkpWaiting ? (
+            <>
+              <h3 style={{ margin: "0 0 12px" }}>Scan with the ZKPassport app</h3>
+              <div style={{ background: "#fff", padding: 8, display: "inline-block", borderRadius: 8 }}>
+                <QRCodeSVG value={zkpUrl} size={232} />
+              </div>
+              <p style={{ fontSize: 13, opacity: 0.7, margin: "12px 0 0" }}>
+                Open ZKPassport on your phone and scan this — or{" "}
+                <a href={zkpUrl}>tap here</a> if this is that device.
+              </p>
+            </>
+          ) : (
+            <>
+              <h3 style={{ margin: "0 0 4px" }}>Generating proof</h3>
+              <div className={css.zkpSpinner} aria-hidden />
+              <p style={{ fontSize: 13, opacity: 0.7, margin: "12px 0 0" }} role="status" aria-live="polite">
+                Your passport proof is being generated on your phone. This can take
+                up to a minute — keep the ZKPassport app open.
+              </p>
+            </>
+          )}
           <button style={{ marginTop: 16 }} onClick={() => setZkpUrl(null)}>
             Cancel
           </button>
@@ -460,6 +549,9 @@ export default function App() {
           label: c.label!,
         }))}
         balance={balance}
+        address={client?.address.toString() ?? null}
+        pendingEarnings={pendingEarnings}
+        onCollect={doCollectAll}
         onExport={() => VoiceClient.exportAccount()}
       />
 
@@ -543,13 +635,9 @@ export default function App() {
               posts={visibleFeed}
               upvotePrice={deployment.config.upvote_price}
               busyId={null}
-              onUpvote={(id, attributed) => doUpvote(id, attributed)}
-              onSweep={(nonce, amount) => {
-                const post = feed.find((p) => p.nonce === nonce);
-                if (post) doSweep(post.messageId, nonce, amount);
-              }}
+              onUpvote={(id, attributions) => doUpvote(id, attributions)}
               onAuthorClick={(pid) => setAuthorFilter(authorFilter === pid ? null : pid)}
-              myOrg={profile.orgClaim?.domain ?? null}
+              myClaims={attributableClaims}
             />
           </main>
 

@@ -105,7 +105,7 @@ unconstrained fn test_post_without_profile_fails() {
     let alice = env.create_light_account();
 
     let content = [0; 10];
-    call_sponsored(env, alice, Voice::at(voice_address).post(alice, content, 0, 1));
+    call_sponsored(env, alice, Voice::at(voice_address).post(alice, content, 0, 1, [0, 0, 0, 0], [0, 0, 0, 0]));
 }
 
 #[test(should_fail_with = "Trying to read from uninitialized PublicImmutable")]
@@ -177,7 +177,7 @@ unconstrained fn test_set_config_zero_wei_fails() {
 unconstrained fn test_sweep_zero_fails() {
     let (mut env, voice_address, _) = setup();
     let alice = env.create_light_account();
-    call_sponsored(env, alice, Voice::at(voice_address).sweep(alice, 1, 0));
+    call_sponsored(env, alice, Voice::at(voice_address).sweep(alice, [1, 0, 0, 0], [0, 0, 0, 0]));
 }
 
 // ---------------------------------------------------------------------

@@ -70,14 +70,16 @@ test("verify workplace via Google sign-in: proof in browser, badge on chain", as
   await expect(post.getByText("🏢 aztec-labs.com")).toBeVisible();
 
   // ── attributed upvote: "someone from aztec-labs.com liked this" ───
-  // The (badge-less) imposter posts; the badged worker upvotes flashing
-  // their org claim — proven against historical public state, pseudonym
-  // never revealed.
+  // The (badge-less) imposter posts; the badged worker upvotes flashing their
+  // org claim — proven against historical public state, pseudonym never
+  // revealed. Attribution is mandatory: clicking upvote opens the badge picker;
+  // the worker's only badge (the org claim) is pre-selected, so they confirm.
   await page2.getByTestId("composer-input").fill(`imposter post ${RUN}`);
   await page2.getByTestId("post-button").click();
   const workerView = page.getByTestId("post").filter({ hasText: `imposter post ${RUN}` });
   await expect(workerView).toBeVisible({ timeout: 60_000 });
-  await workerView.getByTestId("upvote-attributed-button").click();
+  await workerView.getByTestId("upvote-button").click();
+  await workerView.getByTestId("upvote-confirm").click();
   await expect(workerView.getByTestId("attributions")).toHaveText(
     "🏢 aztec-labs.com liked this",
     { timeout: 120_000 },
@@ -88,6 +90,12 @@ test("verify workplace via Google sign-in: proof in browser, badge on chain", as
     "🏢 aztec-labs.com liked this",
     { timeout: 60_000 },
   );
+  // The imposter authored the post (100 grant − 10 post = 90). They collect the
+  // upvote's author_share (1 dB) via the header "collect all" button → 91.
+  const collectButton = page2.getByTestId("collect-button");
+  await expect(collectButton).toHaveText("collect 1 dB", { timeout: 120_000 });
+  await collectButton.click();
+  await expect(page2.getByTestId("balance")).toHaveText("91 dB", { timeout: 120_000 });
 
   await ctx.close();
   await ctx2.close();

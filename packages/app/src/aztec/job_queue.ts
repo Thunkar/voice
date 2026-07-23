@@ -45,11 +45,11 @@ export interface JobIntent {
   nonce?: string; // Fr hex — FIXED at enqueue so message_id is reproducible
   // upvote
   messageId?: string;
-  attributionType?: string;
-  attributionValue?: string;
-  // sweep
-  sweepNonce?: string;
-  amount?: string;
+  /** Claims flashed with the upvote (≥1 required); bigints as decimal strings. */
+  attributions?: { type: string; value: string }[];
+  // collect: own-post nonces whose pots to fold into this action (post/upvote)
+  // or collect in one tx (sweep). Amounts are re-read fresh at send time.
+  sweepNonces?: string[];
 }
 
 export interface Job {
@@ -90,9 +90,14 @@ const POLL_INTERVAL_MS = 2000;
 const DONE_LINGER_MS = 6000; // keep completed jobs in the tray briefly
 
 /** A rejection/revert that means "the effect is already on-chain" — i.e. a
- * resumed job racing its own prior attempt. Idempotent → treat as success. */
+ * resumed job racing its own prior attempt. Idempotent → treat as success.
+ * Collision-specific on purpose: a bare /nullifier/ also matches verifier
+ * asserts like "Unexpected nullifier type", which would then be silently
+ * reported as success instead of the real failure. */
 function isIdempotentCollision(msg: string): boolean {
-  return /nullifier|already exists|already been|duplicate/i.test(msg);
+  return /dropped_duplicate|duplicate|nullifier collision|existing nullifier|already exists|already been/i.test(
+    msg,
+  );
 }
 
 /**
@@ -429,8 +434,10 @@ class JobQueue {
         return (await client.getAuthor(messageId)) !== 0n;
       }
       case "sweep":
-        // Pot already drained → nothing to sweep → treat as done.
-        return (await client.getEarnings(BigInt(job.intent.messageId!))) === 0n;
+        // All targeted pots already drained → nothing to collect → treat as done.
+        return (
+          (await client.pendingPots((job.intent.sweepNonces ?? []).map(BigInt))).length === 0
+        );
       case "upvote":
         // No direct view for "did I upvote"; rely on the nullifier-collision
         // path in run(). Only gate on the message existing.
@@ -451,17 +458,17 @@ class JobQueue {
           BigInt(job.intent.parentId ?? "0"),
           Fr.fromString(job.intent.nonce!),
           job.id,
+          (job.intent.sweepNonces ?? []).map(BigInt),
         );
       case "upvote":
         return client.sendUpvote(
           BigInt(job.intent.messageId!),
-          job.intent.attributionType && job.intent.attributionType !== "0"
-            ? { type: BigInt(job.intent.attributionType), value: BigInt(job.intent.attributionValue!) }
-            : undefined,
+          (job.intent.attributions ?? []).map((a) => ({ type: BigInt(a.type), value: BigInt(a.value) })),
           job.id,
+          (job.intent.sweepNonces ?? []).map(BigInt),
         );
       case "sweep":
-        return client.sendSweep(BigInt(job.intent.sweepNonce!), BigInt(job.intent.amount!), job.id);
+        return client.sendSweep((job.intent.sweepNonces ?? []).map(BigInt), job.id);
       case "claim":
         // Ephemeral (inline-tracked) — the caller drives it, never the processor.
         throw new Error("claim jobs are inline-tracked, not sent by the queue");

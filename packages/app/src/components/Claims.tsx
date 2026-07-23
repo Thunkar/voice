@@ -250,8 +250,11 @@ export function Claims({
         const ready = sshUser.trim() !== "" && /BEGIN SSH SIGNATURE/.test(sshSig);
         // Signs the account binding with your GitHub SSH key. id_ed25519 is
         // GitHub's common key; swap `-f` for id_ecdsa (or your key) if needed.
+        // `rm -f v v.sig` first: `ssh-keygen -Y sign` refuses to overwrite an
+        // existing .sig and blocks on an "Overwrite (y/n)?" prompt, so re-running
+        // (e.g. after switching -f to another key) otherwise looks like a hang.
         const sshCmd =
-          `printf 'Voice binds ${address}' > v && \\\n` +
+          `rm -f v v.sig && printf 'Voice binds ${address}' > v && \\\n` +
           `ssh-keygen -Y sign -n voice -f ~/.ssh/id_ed25519 v && cat v.sig`;
         const copyCmd = () => {
           void navigator.clipboard?.writeText(sshCmd).then(

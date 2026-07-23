@@ -153,6 +153,48 @@ export type VerifyPhase =
 const ACCOUNT_KEY = "voice:account";
 const UPVOTES_KEY = "voice:upvoted";
 
+/** Max claims an upvote may flash — mirrors `MAX_ATTRIBUTIONS` in the contract. */
+export const MAX_ATTRIBUTIONS = 4;
+
+/** A claim the upvoter attaches: its type + the attested value to prove. */
+export interface Attribution {
+  type: bigint;
+  value: bigint;
+}
+
+/** Pack attributions into the two fixed-length `[Field; MAX_ATTRIBUTIONS]` arrays
+ * the contract expects — non-zero entries first, zero-padded. Enforces ≥1 (the
+ * contract also asserts it) and the cap. */
+function packAttributions(attributions: Attribution[]): { types: bigint[]; values: bigint[] } {
+  const nonzero = attributions.filter((a) => a.type !== 0n);
+  if (nonzero.length === 0) throw new Error("An upvote must attach at least one claim");
+  if (nonzero.length > MAX_ATTRIBUTIONS) {
+    throw new Error(`At most ${MAX_ATTRIBUTIONS} claims can be attached to an upvote`);
+  }
+  const types = Array.from({ length: MAX_ATTRIBUTIONS }, (_, i) => nonzero[i]?.type ?? 0n);
+  const values = Array.from({ length: MAX_ATTRIBUTIONS }, (_, i) => nonzero[i]?.value ?? 0n);
+  return { types, values };
+}
+
+/** Max earnings pots collected in one call — mirrors `MAX_SWEEPS` in the
+ * contract. `post`/`upvote` fold in a collect of up to this many pots; the
+ * "collect all" button sweeps this many per tx. */
+export const MAX_SWEEPS = 4;
+
+/** An uncollected earnings pot: the post's nonce + the dB in it. */
+export interface Pot {
+  nonce: bigint;
+  amount: bigint;
+}
+
+/** Pack pots into the `[Field; MAX_SWEEPS]` (nonces, amounts) pair the contract
+ * takes — zero-padded. Caller has already capped at MAX_SWEEPS. */
+function packSweeps(pots: Pot[]): { nonces: bigint[]; amounts: bigint[] } {
+  const nonces = Array.from({ length: MAX_SWEEPS }, (_, i) => pots[i]?.nonce ?? 0n);
+  const amounts = Array.from({ length: MAX_SWEEPS }, (_, i) => pots[i]?.amount ?? 0n);
+  return { nonces, amounts };
+}
+
 function loadStoredAccount(): { secret: Fr; salt: Fr } | null {
   try {
     const raw = localStorage.getItem(ACCOUNT_KEY);
@@ -472,31 +514,66 @@ export class VoiceClient {
     );
   }
 
-  sendPost(content: string, parentId: bigint, nonce: Fr, jobId: string): Promise<string> {
-    return this.sendJob(
-      jobId,
-      this.voice.methods.post(this.account, stringToFields(content, CONTENT_FIELDS), parentId, nonce),
-    );
+  /** Re-read the current earnings of the given own-post nonces and return the
+   * still-funded ones (up to MAX_SWEEPS), freshest first. Read at call time so
+   * the amount matches the tx's anchor block — a stale amount would fail the
+   * contract's exact historical check. Shared by the folded-in collect (post/
+   * upvote) and the "collect all" button. */
+  async pendingPots(candidateNonces: bigint[]): Promise<Pot[]> {
+    const profile = await this.getProfile();
+    if (!profile) return [];
+    const pots: Pot[] = [];
+    for (const nonce of candidateNonces) {
+      if (pots.length >= MAX_SWEEPS) break;
+      const messageId = (await poseidon2Hash([new Fr(profile.pseudonymId), new Fr(nonce)])).toBigInt();
+      const amount = await this.getEarnings(messageId);
+      if (amount > 0n) pots.push({ nonce, amount });
+    }
+    return pots;
   }
 
-  sendUpvote(
-    messageId: bigint,
-    attribution: { type: bigint; value: bigint } | undefined,
+  async sendPost(
+    content: string,
+    parentId: bigint,
+    nonce: Fr,
     jobId: string,
+    collectNonces: bigint[] = [],
   ): Promise<string> {
+    const { nonces, amounts } = packSweeps(await this.pendingPots(collectNonces));
     return this.sendJob(
       jobId,
-      this.voice.methods.upvote(
+      this.voice.methods.post(
         this.account,
-        messageId,
-        attribution?.type ?? 0n,
-        attribution?.value ?? 0n,
+        stringToFields(content, CONTENT_FIELDS),
+        parentId,
+        nonce,
+        nonces,
+        amounts,
       ),
     );
   }
 
-  sendSweep(nonce: bigint, amount: bigint, jobId: string): Promise<string> {
-    return this.sendJob(jobId, this.voice.methods.sweep(this.account, nonce, amount));
+  async sendUpvote(
+    messageId: bigint,
+    attributions: Attribution[],
+    jobId: string,
+    collectNonces: bigint[] = [],
+  ): Promise<string> {
+    const { types, values } = packAttributions(attributions);
+    const { nonces, amounts } = packSweeps(await this.pendingPots(collectNonces));
+    return this.sendJob(
+      jobId,
+      this.voice.methods.upvote(this.account, messageId, types, values, nonces, amounts),
+    );
+  }
+
+  /** Collect all the given own-post pots in one sponsored tx (the "collect all"
+   * button). Throws if none are still funded so the caller can no-op. */
+  async sendSweep(collectNonces: bigint[], jobId: string): Promise<string> {
+    const pots = await this.pendingPots(collectNonces);
+    if (pots.length === 0) throw new Error("Nothing to collect");
+    const { nonces, amounts } = packSweeps(pots);
+    return this.sendJob(jobId, this.voice.methods.sweep(this.account, nonces, amounts));
   }
 
   /** message_id = poseidon2([pseudonym_id, nonce]) — the deterministic id a
@@ -1056,41 +1133,8 @@ export class VoiceClient {
     return AdminClient.unlock(this.deployment, this.wallet, this.voice, this.node, secretHex);
   }
 
-  // ── Posting / voting / collecting ──────────────────────────────────────
-
-  /** Publish a message (or reply when parentId != 0). Sponsored; costs dB. */
-  async post(content: string, parentId: bigint = 0n): Promise<void> {
-    await this.voice.methods
-      .post(this.account, stringToFields(content, CONTENT_FIELDS), parentId, Fr.random())
-      .send(this.sponsoredOpts());
-  }
-
-  /**
-   * Upvote a message anonymously. Sponsored; costs dB, routes to the author's
-   * pot. Optionally flashes one of the upvoter's claims ("someone from 🏢 X
-   * liked this") — proven in-circuit against historical public claims state,
-   * pseudonym never revealed.
-   */
-  async upvote(
-    messageId: bigint,
-    attribution?: { type: bigint; value: bigint },
-  ): Promise<void> {
-    await this.voice.methods
-      .upvote(this.account, messageId, attribution?.type ?? 0n, attribution?.value ?? 0n)
-      .send(this.sponsoredOpts());
-    storeMyUpvote(messageId);
-  }
-
-  /**
-   * Collect a post's earnings pot into private dB notes. Sponsored. If an
-   * upvote lands between reading the pot and inclusion, the tx reverts —
-   * just retry with the fresh amount.
-   */
-  async sweep(nonce: bigint, amount: bigint): Promise<void> {
-    await this.voice.methods
-      .sweep(this.account, nonce, amount)
-      .send(this.sponsoredOpts());
-  }
+  // ── Posting / voting / collecting: see sendPost / sendUpvote / sendSweep,
+  //    driven by the job queue (every write is a resumable job). ─────────────
 
   private async blockTimestamp(blockNumber: number): Promise<number | null> {
     const cached = this.blockTimestamps.get(blockNumber);
@@ -1132,8 +1176,8 @@ export class VoiceClient {
       }>(this.node, VoiceContract.events.MessagePosted, { contractAddress }),
       getPublicEvents<{
         message_id: bigint;
-        attribution_type: bigint;
-        attribution_value: bigint;
+        attribution_types: bigint[];
+        attribution_values: bigint[];
       }>(this.node, VoiceContract.events.Upvoted, { contractAddress }),
     ]);
     // Reuse the caller's profile when it has one — getProfile costs PXE
@@ -1158,17 +1202,20 @@ export class VoiceClient {
     }
 
     const upvoteCounts = new Map<string, number>();
-    const attributionsByMessage = new Map<string, string[]>();
+    // De-duped per message: the same badge flashed by many upvoters shows once.
+    const attributionsByMessage = new Map<string, Set<string>>();
     for (const e of upvoted.events) {
       const key = e.event.message_id.toString();
       upvoteCounts.set(key, (upvoteCounts.get(key) ?? 0) + 1);
-      if (e.event.attribution_type !== 0n && e.event.attribution_value !== 0n) {
-        const label = claimLabel(this.claimInfo(e.event.attribution_type), e.event.attribution_value);
-        if (label) {
-          const list = attributionsByMessage.get(key) ?? [];
-          list.push(label);
-          attributionsByMessage.set(key, list);
-        }
+      const types = e.event.attribution_types ?? [];
+      const values = e.event.attribution_values ?? [];
+      for (let i = 0; i < types.length; i++) {
+        if (types[i] === 0n || values[i] === 0n) continue;
+        const label = claimLabel(this.claimInfo(types[i]), values[i]);
+        if (!label) continue;
+        const set = attributionsByMessage.get(key) ?? new Set<string>();
+        set.add(label);
+        attributionsByMessage.set(key, set);
       }
     }
 
@@ -1190,7 +1237,7 @@ export class VoiceClient {
         parentId: e.event.parent_id,
         nonce: e.event.nonce,
         upvotes: upvoteCounts.get(e.event.message_id.toString()) ?? 0,
-        attributions: attributionsByMessage.get(e.event.message_id.toString()) ?? [],
+        attributions: [...(attributionsByMessage.get(e.event.message_id.toString()) ?? [])],
         earnings: 0n,
         blockNumber: e.metadata.l2BlockNumber,
         timestamp: null as number | null,

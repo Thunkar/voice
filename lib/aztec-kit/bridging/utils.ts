@@ -19,6 +19,8 @@ import { Fr } from "@aztec/foundation/curves/bn254";
 import { generatePrivateKey } from "viem/accounts";
 import type { Hex } from "viem";
 
+import { withL1Lock } from "../l1-lock.ts";
+
 const POLL_INTERVAL_MS = 1000;
 const WARP_BY_SECONDS = 36n; // roughly one L2 slot
 
@@ -94,7 +96,12 @@ export async function bridgeFeeJuice(params: BridgeFeeJuiceParams): Promise<Brid
     amountArg = params.amount;
   }
 
-  const claim = await portalManager.bridgeTokensPublic(recipient, amountArg, minted);
+  // Serialized against the anchor L1 writes: bridgeTokensPublic sends L1 txs
+  // (approve + deposit) from the same funder key, and the deploy runner may fire
+  // this concurrently with the anchor callbacks. See ../l1-lock.ts.
+  const claim = await withL1Lock(l1PrivateKey, () =>
+    portalManager.bridgeTokensPublic(recipient, amountArg, minted),
+  );
   return { claim, l1Address: signerAddress, minted };
 }
 

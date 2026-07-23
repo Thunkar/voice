@@ -11,6 +11,40 @@
 Investigation date: 2026-07-11, SDK `@zkpassport/sdk@0.15.7`, circuits release
 `0.19.0`, bb `4.2.0-aztecnr-rc.2`.
 
+## vk hosting — the SDK's `getHostedPackagedCircuitByVkeyHash` is dead (2026-07-23)
+
+Symptom: on-device proving succeeds, then the app crashes with
+`SyntaxError: Unexpected token '<'`. Root cause is **not** a wrong circuit — it's
+a deprecated CDN inside `@zkpassport/utils`:
+
+- The phone proves `outer_count_5` and stamps `outer.vkeyHash =
+  0x1198dfe…de2c24`. That is correct and consistent everywhere: it equals what
+  the **on-chain** RootRegistry manifest advertises (verify:
+  `node scripts/zkpassport_proof.ts 11155111 <sepolia-rpc>`), what the phone
+  proves against, and Voice's pinned `circuit_vk_hash`.
+- `@zkpassport/utils`' `getHostedPackagedCircuitByVkeyHash` fetches
+  `https://circuits.zkpassport.id/hashes/<hash>.json.gz` → **404** (HTML body,
+  which the util then `JSON.parse`s → the `SyntaxError`). The `/artifacts/…` and
+  `/versions/…` mirrors 404 too. The SDK's own `POST /public/proofs` 403 is
+  unrelated and swallowed.
+- The **working** host is `circuits2.zkpassport.id/<net>/by-hash/<0xhash>.json`
+  (note the `2`, keep the `0x`; open CORS, so browser-fetchable). That's what
+  `@zkpassport/registry`'s `RegistryClient.getPackagedCircuit(name, manifest)`
+  uses — it returns the full packaged circuit incl. the vkey.
+- Only the recursive `mode: "compressed"` flow hits this: Aztec verifies the
+  outer proof in-circuit, so it needs the full 115-field vk. `compressed-evm`
+  never fetches it (`getSolidityVerifierParameters`; the vk is baked into the
+  Solidity verifier) — which is why the zkPassport team couldn't reproduce it.
+
+**Fix (app-side only, no SDK fork): fetch the vk from the live host.**
+`packages/app/src/aztec/zkpassport_claim.ts` → `fetchOuterVk(vkeyHash)` GETs
+`circuits2.zkpassport.id/<net>/by-hash/<0xhash>.json` and `ultraVkToFields`s the
+result; `scripts/zkpassport_fixture.ts` does the same (unblocking fixture
+capture). No vk is committed. Collapse back to the one-line
+`getHostedPackagedCircuitByVkeyHash` once `@zkpassport/utils` targets circuits2.
+
+Current pin: `outer_count_5@0.20.0`, `0x1198dfe…de2c24`.
+
 ## ⚠ Correction (same day): bb version gap — no public v5 branch
 
 The first draft claimed zkpassport's bb "== our stack". **Wrong**: verified
@@ -90,7 +124,8 @@ Same pluggable interface, proof via user-scoped capsule
 3. Assert scope binding: `public_inputs[3] == sha256("voice domain")[0..31]`,
    `[4] == sha256(claim scope)[0..31]` — precomputed constants.
 4. Freshness: bound `current_date` against the anchor-block timestamp;
-   `nullifier_type == 0` (non-salted; mock types 2/3 behind a dev flag).
+   `nullifier_type == accepted_nullifier_type` (a ctor arg: 0 non-salted for prod,
+   2 non-salted-mock for a ZKR sandbox/dev deploy, 1/3 for a future vOPRF switch).
 5. Recompute the param commitment for `claim_value` (min age / country list)
    and assert it appears in the commitments slice.
 6. `std::verify_proof_with_type(vk, proof, public_inputs, vk_hash, 7)`.
@@ -190,7 +225,7 @@ admin-attested.
   extracts all three via `extract-artifacts.mjs`).
 - **`packages/contracts/verifiers/zkpassport_verifier/`** (`src/main.nr` +
   `src/commitments.nr`): ctor `(circuit_vk_hash, service_scope, service_subscope,
-  admin)` with the L1 `RegistryAnchor` bound once via admin `set_portal`
+  accepted_nullifier_type, admin)` with the L1 `RegistryAnchor` bound once via admin `set_portal`
   (see the productionization note above),
   permissionless `anchor_registry_root` (init-once `valid_cert_roots` /
   `valid_circuit_roots` maps), and `verify()` doing root-membership + scope pin +

@@ -44,8 +44,15 @@ import {
   ZKPASSPORT_ROOT_REGISTRY,
 } from "./zkpassport_proof.ts";
 import { stubKeyHash } from "./oidc_stub_key.ts";
-import { deployVoiceAnchor, anchorBlock, deployRegistryAnchor, deployMockRootRegistry, anchorRoots } from "./anchor.ts";
-import { runDeployment } from "../lib/aztec-kit/deploy/index.ts";
+import {
+  deployVoiceAnchor,
+  anchorBlock,
+  deployRegistryAnchor,
+  deployMockRootRegistry,
+  anchorRoots,
+  readAnchorRoots,
+} from "./anchor.ts";
+import { runDeployment, AbortDeploymentError } from "../lib/aztec-kit/deploy/index.ts";
 import type { Ctx, FeePolicy } from "../lib/aztec-kit/deploy/index.ts";
 import { bridge } from "../lib/aztec-kit/bridging/index.ts";
 import { waitForL1ToL2Message } from "../lib/aztec-kit/bridging/utils.ts";
@@ -73,8 +80,14 @@ type DeployCtx = Ctx<{
   voice: { kind: "contract"; contract: typeof VoiceContract };
   orgVerifier: { kind: "contract"; contract: typeof OrgVerifierContract };
   msOrgVerifier: { kind: "contract"; contract: typeof OrgVerifierContract };
-  ethStateVerifier: { kind: "contract"; contract: typeof EthStateVerifierContract };
-  zkPassportVerifier: { kind: "contract"; contract: typeof ZkPassportVerifierContract };
+  ethStateVerifier: {
+    kind: "contract";
+    contract: typeof EthStateVerifierContract;
+  };
+  zkPassportVerifier: {
+    kind: "contract";
+    contract: typeof ZkPassportVerifierContract;
+  };
 }>;
 
 /**
@@ -97,12 +110,16 @@ export function voiceConfig(network: NetworkName) {
 const ONE_FEE_JUICE = 10n ** 18n;
 const RESERVE_FUND_AMOUNT = 1000n * ONE_FEE_JUICE;
 /** Fixed dev secret for the contract's keys; override with VOICE_SECRET for real nets. */
-const DEFAULT_VOICE_SECRET = "0x0000000000000000000000000000000000000000000000000000000d3c1be1";
+const DEFAULT_VOICE_SECRET =
+  "0x0000000000000000000000000000000000000000000000000000000d3c1be1";
 
 /** L1 key for anchor txs — the local funder, or L1_FUNDER_KEY on real nets. */
 function requireL1Funder(network: NetworkName): `0x${string}` {
   const key = resolveL1Funder(network);
-  if (!key) throw new Error("L1_FUNDER_KEY must be set to deploy/operate the L1 anchor");
+  if (!key)
+    throw new Error(
+      "L1_FUNDER_KEY must be set to deploy/operate the L1 anchor",
+    );
   return key;
 }
 
@@ -123,7 +140,9 @@ async function voicePublicFeeJuice(
   from: AztecAddress,
 ): Promise<bigint> {
   const feeJuice = FeeJuiceContract.at(wallet);
-  const { result } = await feeJuice.methods.balance_of_public(voice).simulate({ from });
+  const { result } = await feeJuice.methods
+    .balance_of_public(voice)
+    .simulate({ from });
   return BigInt(result.toString());
 }
 
@@ -174,18 +193,79 @@ const ZKP_AGE_REWARD = 50n;
  * API — parked).
  */
 export const CLAIM_REGISTRY = [
-  { type: ZKP_NATIONALITY_CLAIM_TYPE, name: "Nationality", reward: ZKP_NATIONALITY_REWARD, kind: "zkpassport", query: "nationality" },
-  { type: ZKP_AGE_CLAIM_TYPE, name: "18 or older", reward: ZKP_AGE_REWARD, kind: "zkpassport", query: "age" },
-  { type: ORG_CLAIM_TYPE, name: "Workplace (Google)", reward: ORG_REWARD, kind: "oidc", provider: "google", circuit: "org_jwt" },
-  { type: MS_ORG_CLAIM_TYPE, name: "Workplace (Microsoft 365)", reward: MS_ORG_REWARD, kind: "oidc", provider: "microsoft", circuit: "org_jwt_ms" },
-  { type: BALANCE_CLAIM_TYPE, name: "ETH balance (≥ 1 ETH)", reward: BALANCE_REWARD, kind: "eth-balance" },
+  {
+    type: ZKP_NATIONALITY_CLAIM_TYPE,
+    name: "Nationality",
+    reward: ZKP_NATIONALITY_REWARD,
+    kind: "zkpassport",
+    query: "nationality",
+  },
+  {
+    type: ZKP_AGE_CLAIM_TYPE,
+    name: "18 or older",
+    reward: ZKP_AGE_REWARD,
+    kind: "zkpassport",
+    query: "age",
+  },
+  {
+    type: ORG_CLAIM_TYPE,
+    name: "Workplace (Google)",
+    reward: ORG_REWARD,
+    kind: "oidc",
+    provider: "google",
+    circuit: "org_jwt",
+  },
+  {
+    type: MS_ORG_CLAIM_TYPE,
+    name: "Workplace (Microsoft 365)",
+    reward: MS_ORG_REWARD,
+    kind: "oidc",
+    provider: "microsoft",
+    circuit: "org_jwt_ms",
+  },
+  {
+    type: BALANCE_CLAIM_TYPE,
+    name: "ETH balance (≥ 1 ETH)",
+    reward: BALANCE_REWARD,
+    kind: "eth-balance",
+  },
   { type: ENS_CLAIM_TYPE, name: "ENS name", reward: ENS_REWARD, kind: "ens" },
-  { type: TOKEN_CLAIM_TYPE, name: "ERC-20 balance", reward: TOKEN_REWARD, kind: "erc20" },
-  { type: NFT_CLAIM_TYPE, name: "NFT holder", reward: NFT_REWARD, kind: "erc721" },
-  { type: SALE_CLAIM_TYPE, name: "Aztec token sale", reward: SALE_REWARD, kind: "sale" },
-  { type: SSH_CLAIM_TYPE, name: "GitHub SSH key", reward: SSH_REWARD, kind: "ssh" },
-  { type: SSH_ED25519_CLAIM_TYPE, name: "GitHub SSH key (ed25519)", reward: SSH_ED25519_REWARD, kind: "ssh-ed25519" },
-  { type: SSH_RSA_CLAIM_TYPE, name: "GitHub SSH key (RSA)", reward: SSH_RSA_REWARD, kind: "ssh-rsa" },
+  {
+    type: TOKEN_CLAIM_TYPE,
+    name: "ERC-20 balance",
+    reward: TOKEN_REWARD,
+    kind: "erc20",
+  },
+  {
+    type: NFT_CLAIM_TYPE,
+    name: "NFT holder",
+    reward: NFT_REWARD,
+    kind: "erc721",
+  },
+  {
+    type: SALE_CLAIM_TYPE,
+    name: "Aztec token sale",
+    reward: SALE_REWARD,
+    kind: "sale",
+  },
+  {
+    type: SSH_CLAIM_TYPE,
+    name: "GitHub SSH key",
+    reward: SSH_REWARD,
+    kind: "ssh",
+  },
+  {
+    type: SSH_ED25519_CLAIM_TYPE,
+    name: "GitHub SSH key (ed25519)",
+    reward: SSH_ED25519_REWARD,
+    kind: "ssh-ed25519",
+  },
+  {
+    type: SSH_RSA_CLAIM_TYPE,
+    name: "GitHub SSH key (RSA)",
+    reward: SSH_RSA_REWARD,
+    kind: "ssh-rsa",
+  },
   // Not verifier-backed: `topup` mints this, accumulating total FJ contributed.
   { type: 17n, name: "Supporter", reward: 0n, kind: "supporter" },
 ] as const;
@@ -269,11 +349,9 @@ async function writeAppDeployment(
             projectID: process.env.ZKP_PROJECT_ID,
             scope: process.env.ZKP_SCOPE ?? "voice",
             // ZKR mock passports on local by default; real passports on testnet.
-            // Override with ZKP_DEV_MODE (1 = mock, 0 = real).
-            devMode:
-              process.env.ZKP_DEV_MODE !== undefined
-                ? process.env.ZKP_DEV_MODE !== "0"
-                : network === "local",
+            // Override with ZKP_DEV_MODE (1 = mock, 0 = real). Kept in sync with
+            // the verifier's accepted nullifier type via the shared helper.
+            devMode: zkpDevMode(network),
           },
         }
       : {}),
@@ -293,17 +371,17 @@ async function writeAppDeployment(
     config: Object.fromEntries(
       Object.entries(voiceConfig(network)).map(([k, v]) => [k, v.toString()]),
     ),
-    claims: CLAIM_REGISTRY.filter((c) => !("localOnly" in c && c.localOnly) || network === "local").map(
-      (c) => ({
-        type: c.type.toString(),
-        name: c.name,
-        reward: c.reward.toString(),
-        kind: c.kind,
-        ...("provider" in c ? { provider: c.provider } : {}),
-        ...("circuit" in c ? { circuit: c.circuit } : {}),
-        ...("query" in c ? { query: c.query } : {}),
-      }),
-    ),
+    claims: CLAIM_REGISTRY.filter(
+      (c) => !("localOnly" in c && c.localOnly) || network === "local",
+    ).map((c) => ({
+      type: c.type.toString(),
+      name: c.name,
+      reward: c.reward.toString(),
+      kind: c.kind,
+      ...("provider" in c ? { provider: c.provider } : {}),
+      ...("circuit" in c ? { circuit: c.circuit } : {}),
+      ...("query" in c ? { query: c.query } : {}),
+    })),
     oidc: oidcProviders(network),
   };
   const outPath = join(
@@ -321,6 +399,73 @@ async function writeAppDeployment(
 }
 
 /**
+ * zkPassport dev/sandbox mode: ZKR mock passports (which prove against the
+ * *Sepolia* registry) vs real passports (*mainnet* — the SDK picks the registry
+ * chain purely from this flag). Env `ZKP_DEV_MODE` overrides (1 = mock, 0 = real);
+ * defaults to mock on local only. Shared by the app config and the verifier ctor
+ * so they can't drift.
+ */
+function zkpDevMode(network: NetworkName): boolean {
+  return process.env.ZKP_DEV_MODE !== undefined
+    ? process.env.ZKP_DEV_MODE !== "0"
+    : network === "local";
+}
+
+/**
+ * Accepted zkPassport NullifierType pinned into the verifier ctor. The app
+ * requests NON_SALTED (0); a ZKR *sandbox* passport emits its mock twin
+ * NON_SALTED_MOCK (2). (When Voice moves to vOPRF the app will request SALTED (1)
+ * → 1/3 here — bump this alongside the app's `uniqueIdentifierType`.)
+ */
+function zkpAcceptedNullifierType(network: NetworkName): Fr {
+  return new Fr(zkpDevMode(network) ? 2n : 0n);
+}
+
+/**
+ * Idempotency gate for a `set_verifier` action.
+ *
+ * `set_verifier` calls `PublicImmutable.initialize` (voice/src/main.nr) — init-once,
+ * one nullifier per claim type — a deliberate trust guarantee (a registered verifier
+ * can never be swapped out from under users). So it cannot be re-pointed: a second
+ * call reverts with a duplicate nullifier.
+ *
+ * Three cases:
+ *  - unset            → false: run the first-time `set_verifier`.
+ *  - set to THIS addr → true:  already routed here, nothing to do.
+ *  - set to a DIFFERENT addr → abort: the verifier was redeployed to a new
+ *    address on an existing Voice (e.g. a ctor change). It CANNOT be rebound; the
+ *    only fix is a fresh Voice (deploy with a new SALT). We throw
+ *    `AbortDeploymentError`, which the runner's gate re-throws instead of
+ *    swallowing to `false`, hard-stopping the deploy. (A plain `Error` here is
+ *    caught by that gate and read as "not done" — it would then run `set_verifier`
+ *    and hit the init-once duplicate-nullifier revert, or leave the app wired to a
+ *    verifier Voice never registered: "No contract instance found for address …".)
+ */
+async function verifierRoutedTo(
+  ctx: DeployCtx,
+  claimType: bigint,
+  contractName: string,
+): Promise<boolean> {
+  let current: { toString(): string };
+  try {
+    ({ result: current } = await ctx
+      .instance("voice")
+      .methods.get_verifier(claimType)
+      .simulate({ from: ctx.account("admin") }));
+  } catch {
+    return false; // not set yet → run the first-time set_verifier
+  }
+  const want = ctx.contract(contractName).toString();
+  if (current.toString() === want) return true;
+  throw new AbortDeploymentError(
+    `Voice routes claim type ${claimType} to ${current.toString()}, but this deploy's ` +
+      `${contractName} is ${want}. set_verifier is init-once and can't be re-pointed — ` +
+      `redeploy Voice with a new SALT to rebind (or keep the verifier address stable). ` +
+      `Aborting: continuing would revert on-chain or wire the app to an unregistered verifier.`,
+  );
+}
+
+/**
  * Resolve the L1 RootRegistry the RegistryAnchor should read: on local, deploy a
  * MockRootRegistry seeded from the live Sepolia roots (so local mirrors real
  * state); elsewhere, zkPassport's canonical RootRegistry (same address on mainnet
@@ -335,7 +480,10 @@ async function resolveRootRegistry(
   registryRpc: string,
 ): Promise<`0x${string}`> {
   if (network !== "local") return ZKPASSPORT_ROOT_REGISTRY as `0x${string}`;
-  const { certRoot, circuitRoot } = await getZkPassportRoots(registryChainId, registryRpc);
+  const { certRoot, circuitRoot } = await getZkPassportRoots(
+    registryChainId,
+    registryRpc,
+  );
   return deployMockRootRegistry({
     l1RpcUrl: net.l1.bridgeRpcUrl,
     l1ChainId: net.l1.chainId,
@@ -374,7 +522,9 @@ async function main() {
   // default must never be used for a public deploy (its address/keys would be
   // predictable). Local dev may fall back for convenience.
   if (process.env.VOICE_SECRET === undefined && network !== "local") {
-    throw new Error("VOICE_SECRET must be set for non-local deploys (no committed-default fallback)");
+    throw new Error(
+      "VOICE_SECRET must be set for non-local deploys (no committed-default fallback)",
+    );
   }
   const voiceSecret =
     process.env.VOICE_SECRET !== undefined
@@ -382,11 +532,20 @@ async function main() {
       : Fr.fromString(DEFAULT_VOICE_SECRET);
   const adminSecret =
     process.env.VOICE_ADMIN_SECRET === undefined && network === "local"
-      ? { secretKey: Fr.fromString("0x0000000000000000000000000000000000000000000000000000000000ad817"), generated: false }
+      ? {
+          secretKey: Fr.fromString(
+            "0x0000000000000000000000000000000000000000000000000000000000ad817",
+          ),
+          generated: false,
+        }
       : loadOrCreateSecret("VOICE_ADMIN_SECRET");
   if (adminSecret.generated) {
-    console.log("Generated a deployer secret. Re-export it to reuse this account:");
-    console.log(`  export VOICE_ADMIN_SECRET=${adminSecret.secretKey.toString()}`);
+    console.log(
+      "Generated a deployer secret. Re-export it to reuse this account:",
+    );
+    console.log(
+      `  export VOICE_ADMIN_SECRET=${adminSecret.secretKey.toString()}`,
+    );
   }
 
   // zkPassport (nationality/age): fully automatic — the vk hash + registry roots
@@ -397,18 +556,19 @@ async function main() {
   const registryChainId = network === "local" ? 11155111 : net.l1.chainId;
   const registryRpc =
     network === "local"
-      ? process.env.ETH_RPC_URL ?? "https://ethereum-sepolia-rpc.publicnode.com"
+      ? (process.env.ETH_RPC_URL ??
+        "https://ethereum-sepolia-rpc.publicnode.com")
       : net.l1.proofRpcUrl;
-  let zkp:
-    | { vkHash: Fr; serviceScope: Fr; serviceSubscope: Fr }
-    | null = null;
+  let zkp: { vkHash: Fr; serviceScope: Fr; serviceSubscope: Fr } | null = null;
   try {
     const scopes = getZkPassportScopes(
       process.env.ZKP_DOMAIN ?? "voice.local",
       process.env.ZKP_SCOPE ?? "voice",
     );
     zkp = {
-      vkHash: Fr.fromString(await getZkPassportVkHash(registryChainId, registryRpc)),
+      vkHash: Fr.fromString(
+        await getZkPassportVkHash(registryChainId, registryRpc),
+      ),
       serviceScope: Fr.fromString(scopes.serviceScope),
       serviceSubscope: Fr.fromString(scopes.serviceSubscope),
     };
@@ -416,7 +576,9 @@ async function main() {
       `zkPassport verifier: vk ${zkp.vkHash.toString()}, scope ${zkp.serviceScope.toString()}`,
     );
   } catch (e) {
-    console.error(`Skipping the zkPassport verifier (registry unavailable): ${(e as Error).message}`);
+    console.error(
+      `Skipping the zkPassport verifier (registry unavailable): ${(e as Error).message}`,
+    );
     zkp = null;
   }
 
@@ -433,7 +595,10 @@ async function main() {
         kind: "contract",
         contract: VoiceContract,
         deployer: (resolve) => resolve.account("admin"),
-        initializerArgs: (resolve) => [resolve.account("admin"), voiceConfig(network)],
+        initializerArgs: (resolve) => [
+          resolve.account("admin"),
+          voiceConfig(network),
+        ],
         secret: voiceSecret,
         mode: "publish",
       },
@@ -450,6 +615,9 @@ async function main() {
         contract: OrgVerifierContract,
         deployer: (resolve) => resolve.account("admin"),
         initializerArgs: (resolve) => [resolve.account("admin"), orgVkHash],
+        // Fixed salt (0x0802, next to msOrgVerifier's 0x0801) so a global-SALT
+        // bump for a fresh Voice reuses this verifier + its attested JWKS keys.
+        salt: new Fr(0x0802n),
         mode: "publish",
       },
       // Attest Google's current JWKS signing keys (init-once per key).
@@ -472,7 +640,8 @@ async function main() {
                 return false;
               }
             },
-            call: (ctx: DeployCtx) => ctx.instance("orgVerifier").methods.add_signing_key(keyHash),
+            call: (ctx: DeployCtx) =>
+              ctx.instance("orgVerifier").methods.add_signing_key(keyHash),
           },
         ]),
       ),
@@ -480,21 +649,15 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "orgVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(ORG_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) => verifierRoutedTo(ctx, ORG_CLAIM_TYPE, "orgVerifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
-            .methods.set_verifier(ORG_CLAIM_TYPE, ctx.contract("orgVerifier"), ORG_REWARD),
+            .methods.set_verifier(
+              ORG_CLAIM_TYPE,
+              ctx.contract("orgVerifier"),
+              ORG_REWARD,
+            ),
       },
       // SSH-key ownership verifier (self-sovereign P-256, no inner circuit).
       sshVerifier: {
@@ -508,21 +671,15 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "sshVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(SSH_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) => verifierRoutedTo(ctx, SSH_CLAIM_TYPE, "sshVerifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
-            .methods.set_verifier(SSH_CLAIM_TYPE, ctx.contract("sshVerifier"), SSH_REWARD),
+            .methods.set_verifier(
+              SSH_CLAIM_TYPE,
+              ctx.contract("sshVerifier"),
+              SSH_REWARD,
+            ),
       },
       // SSH-key ownership verifier (self-sovereign ed25519 — the common GitHub
       // key type; a separate contract from the P-256 one, see SshEd25519Verifier).
@@ -537,17 +694,8 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "sshEd25519Verifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(SSH_ED25519_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) =>
+          verifierRoutedTo(ctx, SSH_ED25519_CLAIM_TYPE, "sshEd25519Verifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
@@ -570,21 +718,16 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "sshRsaVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(SSH_RSA_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) =>
+          verifierRoutedTo(ctx, SSH_RSA_CLAIM_TYPE, "sshRsaVerifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
-            .methods.set_verifier(SSH_RSA_CLAIM_TYPE, ctx.contract("sshRsaVerifier"), SSH_RSA_REWARD),
+            .methods.set_verifier(
+              SSH_RSA_CLAIM_TYPE,
+              ctx.contract("sshRsaVerifier"),
+              SSH_RSA_REWARD,
+            ),
       },
       // ETH balance + ENS + token/sale verifier (MPT proofs vs trustlessly
       // anchored L1 state roots — no admin attestation). The sale AuctionHook +
@@ -611,17 +754,8 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "ethStateVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(BALANCE_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) =>
+          verifierRoutedTo(ctx, BALANCE_CLAIM_TYPE, "ethStateVerifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
@@ -635,47 +769,48 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "ethStateVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(ENS_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) =>
+          verifierRoutedTo(ctx, ENS_CLAIM_TYPE, "ethStateVerifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
-            .methods.set_verifier(ENS_CLAIM_TYPE, ctx.contract("ethStateVerifier"), ENS_REWARD),
+            .methods.set_verifier(
+              ENS_CLAIM_TYPE,
+              ctx.contract("ethStateVerifier"),
+              ENS_REWARD,
+            ),
       },
       // ERC-20 balance (13) + ERC-721 holder (14): both served by the same
       // EthStateVerifier (one balanceOf storage proof, claim type picks the badge).
       ...Object.fromEntries(
         [
-          { name: "setVerifier_erc20", type: TOKEN_CLAIM_TYPE, reward: TOKEN_REWARD },
-          { name: "setVerifier_erc721", type: NFT_CLAIM_TYPE, reward: NFT_REWARD },
+          {
+            name: "setVerifier_erc20",
+            type: TOKEN_CLAIM_TYPE,
+            reward: TOKEN_REWARD,
+          },
+          {
+            name: "setVerifier_erc721",
+            type: NFT_CLAIM_TYPE,
+            reward: NFT_REWARD,
+          },
         ].map(({ name, type, reward }) => [
           name,
           {
             kind: "action" as const,
-            from: (resolve: { account: (a: string) => AztecAddress }) => resolve.account("admin"),
+            from: (resolve: { account: (a: string) => AztecAddress }) =>
+              resolve.account("admin"),
             dependsOn: ["voice", "ethStateVerifier"],
-            done: async (ctx: DeployCtx) => {
-              try {
-                await ctx
-                  .instance("voice")
-                  .methods.get_verifier(type)
-                  .simulate({ from: ctx.account("admin") });
-                return true;
-              } catch {
-                return false;
-              }
-            },
+            done: (ctx: DeployCtx) =>
+              verifierRoutedTo(ctx, type, "ethStateVerifier"),
             call: (ctx: DeployCtx) =>
-              ctx.instance("voice").methods.set_verifier(type, ctx.contract("ethStateVerifier"), reward),
+              ctx
+                .instance("voice")
+                .methods.set_verifier(
+                  type,
+                  ctx.contract("ethStateVerifier"),
+                  reward,
+                ),
           },
         ]),
       ),
@@ -685,21 +820,16 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "ethStateVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(SALE_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) =>
+          verifierRoutedTo(ctx, SALE_CLAIM_TYPE, "ethStateVerifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
-            .methods.set_verifier(SALE_CLAIM_TYPE, ctx.contract("ethStateVerifier"), SALE_REWARD),
+            .methods.set_verifier(
+              SALE_CLAIM_TYPE,
+              ctx.contract("ethStateVerifier"),
+              SALE_REWARD,
+            ),
       },
       // Microsoft 365 workplace verifier: same OrgVerifier contract, second
       // instance pinned to the email_verified-less org_jwt_ms circuit.
@@ -731,7 +861,8 @@ async function main() {
                 return false;
               }
             },
-            call: (ctx: DeployCtx) => ctx.instance("msOrgVerifier").methods.add_signing_key(keyHash),
+            call: (ctx: DeployCtx) =>
+              ctx.instance("msOrgVerifier").methods.add_signing_key(keyHash),
           },
         ]),
       ),
@@ -740,21 +871,16 @@ async function main() {
         kind: "action",
         from: (resolve) => resolve.account("admin"),
         dependsOn: ["voice", "msOrgVerifier"],
-        done: async (ctx) => {
-          try {
-            await ctx
-              .instance("voice")
-              .methods.get_verifier(MS_ORG_CLAIM_TYPE)
-              .simulate({ from: ctx.account("admin") });
-            return true;
-          } catch {
-            return false;
-          }
-        },
+        done: (ctx) =>
+          verifierRoutedTo(ctx, MS_ORG_CLAIM_TYPE, "msOrgVerifier"),
         call: (ctx) =>
           ctx
             .instance("voice")
-            .methods.set_verifier(MS_ORG_CLAIM_TYPE, ctx.contract("msOrgVerifier"), MS_ORG_REWARD),
+            .methods.set_verifier(
+              MS_ORG_CLAIM_TYPE,
+              ctx.contract("msOrgVerifier"),
+              MS_ORG_REWARD,
+            ),
       },
       // zkPassport verifier (nationality/age). Deployed only when the registry
       // is reachable. Its L1 RegistryAnchor is bound after deploy via admin
@@ -770,35 +896,46 @@ async function main() {
                 zkp!.vkHash,
                 zkp!.serviceScope,
                 zkp!.serviceSubscope,
+                zkpAcceptedNullifierType(network),
                 resolve.account("admin"),
               ],
+              // Fixed salt (like the other verifiers) so a global-SALT bump for a
+              // fresh Voice doesn't move this verifier — its anchored registry
+              // roots then survive, and the fresh Voice just re-set_verifiers to
+              // it. (Address still moves if its ctor/class or the live vkHash/
+              // nullifier-type init-args change — a fixed salt only pins the salt
+              // component.)
+              salt: new Fr(0x0807n),
               mode: "publish" as const,
             },
             ...Object.fromEntries(
               [
-                { name: "setVerifier_nationality", type: ZKP_NATIONALITY_CLAIM_TYPE, reward: ZKP_NATIONALITY_REWARD },
-                { name: "setVerifier_age", type: ZKP_AGE_CLAIM_TYPE, reward: ZKP_AGE_REWARD },
+                {
+                  name: "setVerifier_nationality",
+                  type: ZKP_NATIONALITY_CLAIM_TYPE,
+                  reward: ZKP_NATIONALITY_REWARD,
+                },
+                {
+                  name: "setVerifier_age",
+                  type: ZKP_AGE_CLAIM_TYPE,
+                  reward: ZKP_AGE_REWARD,
+                },
               ].map((v) => [
                 v.name,
                 {
                   kind: "action" as const,
                   from: (resolve: Resolve) => resolve.account("admin"),
                   dependsOn: ["voice", "zkPassportVerifier"],
-                  done: async (ctx: DeployCtx) => {
-                    try {
-                      await ctx
-                        .instance("voice")
-                        .methods.get_verifier(v.type)
-                        .simulate({ from: ctx.account("admin") });
-                      return true;
-                    } catch {
-                      return false;
-                    }
-                  },
+                  done: (ctx: DeployCtx) =>
+                    verifierRoutedTo(ctx, v.type, "zkPassportVerifier"),
                   call: (ctx: DeployCtx) =>
                     ctx
                       .instance("voice")
-                      .methods.set_verifier(v.type, ctx.contract("zkPassportVerifier"), v.reward),
+                      .methods.set_verifier(
+                        v.type,
+                        ctx.contract("zkPassportVerifier"),
+                        v.reward,
+                      ),
                 },
               ]),
             ),
@@ -853,12 +990,41 @@ async function main() {
               from: (resolve: Resolve) => resolve.account("admin"),
               dependsOn: ["zkpassportPortal"],
               done: async (ctx: DeployCtx) => {
-                const { events } = await getPublicEvents(
-                  ctx.node,
-                  ZkPassportVerifierContract.events.RootsAnchored,
-                  { contractAddress: ctx.contract("zkPassportVerifier") },
-                );
-                return events.length > 0;
+                // Done only when the roots the anchor would post *right now* are
+                // already on-chain — NOT merely "some RootsAnchored event exists".
+                // zkPassport rotates its registry roots; a stale anchor makes every
+                // fresh proof revert (uninitialized valid-root read), so re-anchor
+                // whenever the current roots have moved past what's recorded.
+                let portal: { toString(): string };
+                try {
+                  ({ result: portal } = await ctx
+                    .instance("zkPassportVerifier")
+                    .methods.get_portal()
+                    .simulate({ from: ctx.account("admin") }));
+                } catch {
+                  return false; // portal not bound yet (zkpassportPortal runs first)
+                }
+                const { certRoot, circuitRoot } = await readAnchorRoots({
+                  l1RpcUrl: net.l1.bridgeRpcUrl,
+                  l1ChainId: net.l1.chainId,
+                  l1PrivateKey: requireL1Funder(network),
+                  anchorAddress: portal.toString() as `0x${string}`,
+                });
+                // `has_*` reverts on an unanchored root (uninitialized read), so a
+                // rejected simulate means "not yet anchored" → false.
+                const hasCert = await ctx
+                  .instance("zkPassportVerifier")
+                  .methods.has_cert_root(certRoot)
+                  .simulate({ from: ctx.account("admin") })
+                  .then((r: { result: boolean }) => r.result)
+                  .catch(() => false);
+                const hasCircuit = await ctx
+                  .instance("zkPassportVerifier")
+                  .methods.has_circuit_root(circuitRoot)
+                  .simulate({ from: ctx.account("admin") })
+                  .then((r: { result: boolean }) => r.result)
+                  .catch(() => false);
+                return hasCert && hasCircuit;
               },
               call: async (ctx: DeployCtx) => {
                 // The bound RegistryAnchor is the single source of truth.
@@ -954,9 +1120,16 @@ async function main() {
           const res = await fetch(l1RpcUrl, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_blockNumber", params: [] }),
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 1,
+              method: "eth_blockNumber",
+              params: [],
+            }),
           });
-          const latest = BigInt(((await res.json()) as { result: string }).result);
+          const latest = BigInt(
+            ((await res.json()) as { result: string }).result,
+          );
           const anchored = await anchorBlock({
             l1RpcUrl,
             l1ChainId: net.l1.chainId,
@@ -997,11 +1170,16 @@ async function main() {
         // over the protocol's per-tx max.
         dependsOn: ["voice", "setVerifier_org"],
         done: async (ctx) =>
-          (await voicePublicFeeJuice(ctx.wallet, ctx.contract("voice"), ctx.account("admin"))) >
-          0n,
+          (await voicePublicFeeJuice(
+            ctx.wallet,
+            ctx.contract("voice"),
+            ctx.account("admin"),
+          )) > 0n,
         call: async (ctx) => {
           const voiceAddress = ctx.contract("voice");
-          console.error(`Bridging ${RESERVE_FUND_AMOUNT} FJ wei to Voice ${voiceAddress.toString()}...`);
+          console.error(
+            `Bridging ${RESERVE_FUND_AMOUNT} FJ wei to Voice ${voiceAddress.toString()}...`,
+          );
           const { claim } = await bridge({
             node: ctx.node,
             recipient: voiceAddress,
@@ -1022,7 +1200,8 @@ async function main() {
     },
     // The zkPassport steps are conditional, so the inferred ctx may lack that
     // alias; writeAppDeployment reads it defensively (try/catch).
-    output: (ctx) => writeAppDeployment(network, nodeUrl, ctx as unknown as DeployCtx),
+    output: (ctx) =>
+      writeAppDeployment(network, nodeUrl, ctx as unknown as DeployCtx),
   });
 }
 

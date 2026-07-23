@@ -136,7 +136,7 @@ describe("Claim-gated registration (register_grant = 0)", () => {
 
     // and the reward is spendable — the whole point of claim-funded signup
     await voice.methods
-      .post(alice, stringToFields("hello from a claim-gated network", 10), 0n, 1n)
+      .post(alice, stringToFields("hello from a claim-gated network", 10), 0n, 1n, [0n, 0n, 0n, 0n], [0n, 0n, 0n, 0n])
       .send({ from: NO_FROM, sendMessagesAs: alice, additionalScopes: [alice, voice.address] });
     expect(await balanceOf(alice)).toBe(CLAIM_REWARD - GATED_CONFIG.post_price);
   });

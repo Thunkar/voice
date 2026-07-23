@@ -128,6 +128,18 @@ export const settingUpSpinner = style({
   animation: `${spin} 0.8s linear infinite`,
 });
 
+// Larger centerpiece spinner for the (forced-light) ZKPassport modal — explicit
+// colors so it reads on the modal's white background regardless of theme.
+export const zkpSpinner = style({
+  width: "44px",
+  height: "44px",
+  margin: "8px auto 4px",
+  borderRadius: "50%",
+  border: "4px solid rgba(0, 0, 0, 0.12)",
+  borderTopColor: vars.color.accent,
+  animation: `${spin} 0.8s linear infinite`,
+});
+
 export const settingUpHint = style({
   margin: "4px 0 0",
   fontSize: "13px",

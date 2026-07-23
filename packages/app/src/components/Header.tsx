@@ -10,6 +10,9 @@ export function Header({
   handle,
   badges,
   balance,
+  address,
+  pendingEarnings = 0n,
+  onCollect,
   onExport,
 }: {
   network: string;
@@ -19,12 +22,32 @@ export function Header({
   handle: string | null;
   badges: BadgeInfo[];
   balance: bigint | null;
+  /** Total uncollected earnings across your posts; shows a "collect" button. */
+  pendingEarnings?: bigint;
+  /** Collect all your pots into your balance (one sponsored tx). */
+  onCollect?: () => void;
+  /** Connected account address (full `0x…`); renders a click-to-copy chip. This
+   * is the exact string to paste into the SSH/ETH "Voice binds 0x…" binding. */
+  address?: string | null;
   /** Returns the exported account JSON (null when nothing is stored). */
   onExport?: () => string | null;
 }) {
   const [copied, setCopied] = useState(false);
+  const [addrCopied, setAddrCopied] = useState(false);
   const orgBadge = badges.find((b) => b.kind === "oidc" && b.label.startsWith("🏢"));
   const otherBadges = badges.filter((b) => b !== orgBadge);
+
+  const shortAddress = address ? `${address.slice(0, 6)}…${address.slice(-4)}` : "";
+  const copyAddress = async () => {
+    if (!address) return;
+    try {
+      await navigator.clipboard.writeText(address);
+      setAddrCopied(true);
+      setTimeout(() => setAddrCopied(false), 1500);
+    } catch {
+      // clipboard unavailable — the full address is in the tooltip to select by hand
+    }
+  };
 
   const exportAccount = async () => {
     const json = onExport?.();
@@ -67,6 +90,17 @@ export function Header({
         <span className={css.network}>{network}</span>
       )}
       {handle && <span className={css.handle}>@{handle}</span>}
+      {address && (
+        <button
+          className={css.addressButton}
+          onClick={() => void copyAddress()}
+          title={`Copy your account address — paste it into the "Voice binds 0x…" signing command\n${address}`}
+          aria-label="Copy account address"
+          data-testid="copy-address"
+        >
+          {addrCopied ? "copied ✓" : `⎘ ${shortAddress}`}
+        </button>
+      )}
       {orgBadge && (
         <span className={css.org} data-testid="org-badge" title="Verified workplace">
           {orgBadge.label}
@@ -87,6 +121,16 @@ export function Header({
           data-testid="export-button"
         >
           {copied ? "copied ✓" : "⎘ backup"}
+        </button>
+      )}
+      {pendingEarnings > 0n && onCollect && (
+        <button
+          className={css.collect}
+          onClick={onCollect}
+          title="Collect all your posts' earnings into your balance"
+          data-testid="collect-button"
+        >
+          collect {pendingEarnings.toString()} dB
         </button>
       )}
       {balance !== null && (

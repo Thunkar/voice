@@ -28,17 +28,30 @@ const { ZKPassport, NullifierType } = require("@zkpassport/sdk") as {
   ZKPassport: any;
   NullifierType: { NON_SALTED: any; SALTED: any };
 };
-const {
-  getProofData,
-  getNumberOfPublicInputs,
-  getHostedPackagedCircuitByVkeyHash,
-  ultraVkToFields,
-} = require("@zkpassport/utils") as {
+const { getProofData, getNumberOfPublicInputs, ultraVkToFields } = require("@zkpassport/utils") as {
   getProofData: (proof: string, n: number) => { proof: string[]; publicInputs: string[] };
   getNumberOfPublicInputs: (name: string) => number;
-  getHostedPackagedCircuitByVkeyHash: (h: string) => Promise<{ vkey: string; vkey_hash: string }>;
   ultraVkToFields: (bytes: Uint8Array) => string[];
 };
+
+/**
+ * Fetch the outer vk (115 fields) by hash from zkPassport's **working** host
+ * (`circuits2.zkpassport.id/<net>/by-hash/<0xhash>.json`). The SDK's own
+ * `getHostedPackagedCircuitByVkeyHash` points at the deprecated
+ * `circuits.zkpassport.id/hashes/…` host that 404s — see
+ * docs/zkpassport-integration.md ("vk hosting").
+ */
+async function fetchOuterVkByHash(vkeyHash: string): Promise<string[]> {
+  const h = vkeyHash.startsWith("0x") ? vkeyHash : `0x${vkeyHash}`;
+  for (const net of ["testnet", "mainnet"]) {
+    const res = await fetch(`https://circuits2.zkpassport.id/${net}/by-hash/${h}.json`);
+    if (res.ok) {
+      const pkg = (await res.json()) as { vkey: string };
+      return ultraVkToFields(Buffer.from(pkg.vkey, "base64"));
+    }
+  }
+  throw new Error(`outer vk ${h} not found on circuits2.zkpassport.id (testnet/mainnet)`);
+}
 
 const query = (process.argv[2] ?? "age") as "age" | "nationality";
 // A fixed dev Aztec address to bind the fixture to (override as arg 3). Use the
@@ -120,8 +133,7 @@ onResult(async ({ proofs, result }: { proofs: ProofResultLike[]; result: Record<
   const numPI = getNumberOfPublicInputs(outer.name);
   const { proof, publicInputs } = getProofData(outer.proof, numPI);
 
-  const packaged = await getHostedPackagedCircuitByVkeyHash(outer.vkeyHash);
-  const vk = ultraVkToFields(Buffer.from(packaged.vkey, "base64"));
+  const vk = await fetchOuterVkByHash(outer.vkeyHash);
 
   // committedInputs may be spread across the returned proofs — merge them.
   const committed = Object.assign({}, ...proofs.map((p: ProofResultLike) => p.committedInputs ?? {}));

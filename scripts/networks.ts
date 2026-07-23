@@ -91,9 +91,18 @@ export const VOICE_NETWORKS: Record<VoiceNetwork, VoiceNetworkConfig> = {
     saleHook: "0x009093443BbEcC0b981De69fAC5947e91713C9Ed",
     saleSlot: 3,
     mocks: {
-      erc20: { address: "0xe3e67f5854db5348e3b0e4dc5a23d4f1face7421", balanceOfSlot: 0 },
-      erc721: { address: "0x32d3aad44a442d70b879f75f1a48003723d31a30", balanceOfSlot: 0 },
-      ens: { registry: "0x55e93751ce3f24c41c17c9a81c2e20fa623c9b48", name: "voicetest.eth" },
+      erc20: {
+        address: "0xe3e67f5854db5348e3b0e4dc5a23d4f1face7421",
+        balanceOfSlot: 0,
+      },
+      erc721: {
+        address: "0x32d3aad44a442d70b879f75f1a48003723d31a30",
+        balanceOfSlot: 0,
+      },
+      ens: {
+        registry: "0x55e93751ce3f24c41c17c9a81c2e20fa623c9b48",
+        name: "voicetest.eth",
+      },
     },
   },
   mainnet: {
@@ -130,7 +139,9 @@ export function voiceNetwork(network: VoiceNetwork): VoiceNetworkConfig {
     },
     ensRegistry: process.env.ENS_REGISTRY ?? base.ensRegistry,
     saleHook: process.env.SALE_HOOK ?? base.saleHook,
-    saleSlot: process.env.SALE_SLOT ? Number(process.env.SALE_SLOT) : base.saleSlot,
+    saleSlot: process.env.SALE_SLOT
+      ? Number(process.env.SALE_SLOT)
+      : base.saleSlot,
   };
 }
 
@@ -146,11 +157,14 @@ export function voiceNetwork(network: VoiceNetwork): VoiceNetworkConfig {
 /** Aztec node JSON-RPC URL per deployable network. */
 export const NETWORK_URLS: Record<NetworkName, string> = {
   local: "http://localhost:8080",
-  testnet: "https://canonical.testnet.rpc.aztec-labs.com",
+  testnet: "https://v5.testnet.rpc2.aztec-labs.com",
 };
 
 /** L1 RPC + chain id per deployable network. Single source: {@link VOICE_NETWORKS}'s L1 backing. */
-export const L1_DEFAULTS: Record<NetworkName, { l1RpcUrl: string; l1ChainId: number }> = {
+export const L1_DEFAULTS: Record<
+  NetworkName,
+  { l1RpcUrl: string; l1ChainId: number }
+> = {
   local: {
     l1RpcUrl: VOICE_NETWORKS.local.l1.bridgeRpcUrl,
     l1ChainId: VOICE_NETWORKS.local.l1.chainId,
@@ -177,7 +191,9 @@ export const LOCAL_L1_FUNDER_KEY =
  *   local network, env unset  → anvil's first dev key (has ETH for gas).
  *   remote network, env unset → undefined (bridgeFeeJuice generates a random key).
  */
-export function resolveL1Funder(network: NetworkName): `0x${string}` | undefined {
+export function resolveL1Funder(
+  network: NetworkName,
+): `0x${string}` | undefined {
   const env = process.env.L1_FUNDER_KEY as `0x${string}` | undefined;
   if (env) return env;
   if (network === "local") return LOCAL_L1_FUNDER_KEY as `0x${string}`;

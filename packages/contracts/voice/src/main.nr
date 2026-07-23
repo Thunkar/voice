@@ -9,9 +9,11 @@ use aztec::macros::aztec;
 /// it bills dB from the caller's notes, makes Voice the fee payer, and then does
 /// its work — so Voice only ever sponsors its own functions, by construction.
 ///
-/// Upvotes are anonymous: they burn/route dB and bump a public per-message
-/// earnings pot without revealing the upvoter. Authors sweep pots into private
-/// notes later.
+/// Upvotes are pseudonymous, not blind: they burn/route dB and bump a public
+/// per-message earnings pot without revealing *which* pseudonym upvoted, but each
+/// upvote must flash at least one of the upvoter's claims ("someone from 🏢 X
+/// liked this") — mandatory attribution, so no sponsored tx yields zero signal.
+/// Authors sweep pots into private notes later.
 #[aztec]
 pub contract Voice {
     use aztec::macros::{
@@ -57,6 +59,16 @@ pub contract Voice {
     /// mitigated by sweep/topup merging remainders; a consolidation entrypoint
     /// is a known follow-up.
     global MAX_NOTES_PER_CHARGE: u32 = 4;
+
+    /// Max claims an upvote may flash at once. Every upvote must carry at least
+    /// one (attribution is mandatory — see `upvote`); the array is padded with
+    /// zero-type entries the circuit skips. The app mirrors this cap.
+    global MAX_ATTRIBUTIONS: u32 = 4;
+
+    /// Max earnings pots collected in one call — by the standalone `sweep`
+    /// (collect-all button) and folded into `post`/`upvote` (convenience). Zero-
+    /// amount slots are padding the circuit skips. The app mirrors this cap.
+    global MAX_SWEEPS: u32 = 4;
 
     /// Links an account to its pseudonym. Created once at registration; never
     /// nullified, only read.
@@ -115,8 +127,11 @@ pub contract Voice {
     #[event]
     pub struct Upvoted {
         message_id: Field,
-        attribution_type: Field,
-        attribution_value: Field,
+        // Mandatory, up to MAX_ATTRIBUTIONS. Non-zero (type, value) pairs are the
+        // claims the upvoter chose to flash ("someone from 🏢 X · 🇪🇸 liked this");
+        // trailing zero-type slots are padding the reader skips.
+        attribution_types: [Field; MAX_ATTRIBUTIONS],
+        attribution_values: [Field; MAX_ATTRIBUTIONS],
     }
 
     #[event]
@@ -396,9 +411,22 @@ pub contract Voice {
 
     /// Publish a message (or a reply, when parent_id != 0) as `user`'s pseudonym.
     /// Bills the configured dB price and sponsors the tx fee.
+    ///
+    /// `sweep_nonces`/`sweep_amounts` fold in a collect of your own pots as a
+    /// convenience (no separate tx). Affordability is checked against your
+    /// CURRENT balance only — swept dB is credited in the revertible phase and
+    /// never pre-funds the post (that would let a 0-balance author free-probe
+    /// sponsored reverts). Pass all-zero to post without collecting.
     #[external("private")]
     #[allow_phase_change]
-    fn post(user: AztecAddress, content: [Field; 10], parent_id: Field, nonce: Field) {
+    fn post(
+        user: AztecAddress,
+        content: [Field; 10],
+        parent_id: Field,
+        nonce: Field,
+        sweep_nonces: [Field; MAX_SWEEPS],
+        sweep_amounts: [Field; MAX_SWEEPS],
+    ) {
         let config = self.storage.config.get_current_value();
         let price = if parent_id == 0 { config.post_price } else { config.reply_price };
 
@@ -432,6 +460,10 @@ pub contract Voice {
             MessageDelivery::onchain_constrained().with_sender(user),
         );
 
+        // Folded-in collect: check now (setup), credit after end_setup.
+        let (total_swept, sweep_mids) =
+            self.internal.check_sweeps(pseudonym_id, sweep_nonces, sweep_amounts);
+
         assert(
             self.context.maybe_msg_sender().is_none(),
             "Sponsored calls must be top of stack",
@@ -441,6 +473,10 @@ pub contract Voice {
 
         let message_id = poseidon2_hash([pseudonym_id, nonce]);
         self.enqueue_self._publish(pseudonym_id, message_id, parent_id, nonce, content, price);
+
+        if total_swept != 0 {
+            self.internal.credit_sweeps(user, sweep_mids, sweep_amounts, total_swept);
+        }
     }
 
     #[external("public")]
@@ -466,36 +502,52 @@ pub contract Voice {
     // Upvotes — anonymous, claim-attributed (attribution wired in with verifiers)
     // ------------------------------------------------------------------
 
-    /// Upvote a message. Reveals nothing about the upvoter — except, optionally,
-    /// a claim they choose to flash: "someone from 🏢 aztec-labs.com liked this".
-    /// The attribution is proven against the upvoter's own claim in *historical*
+    /// Upvote a message, flashing one or more of your own claims: "someone from
+    /// 🏢 aztec-labs.com · 🇪🇸 liked this". Attribution is **mandatory** — every
+    /// (sponsored) upvote must carry at least one claim, so no free tx yields
+    /// zero platform signal; the pseudonym itself is never revealed. Each
+    /// attribution is proven against the upvoter's own claim in *historical*
     /// public state — a membership proof that never discloses which pseudonym's
     /// slot was read. Routes `author_share` of the price to the message's
     /// earnings pot and burns the rest.
     #[external("private")]
     #[allow_phase_change]
-    fn upvote(user: AztecAddress, message_id: Field, attribution_type: Field, attribution_value: Field) {
+    fn upvote(
+        user: AztecAddress,
+        message_id: Field,
+        attribution_types: [Field; MAX_ATTRIBUTIONS],
+        attribution_values: [Field; MAX_ATTRIBUTIONS],
+        sweep_nonces: [Field; MAX_SWEEPS],
+        sweep_amounts: [Field; MAX_SWEEPS],
+    ) {
         let config = self.storage.config.get_current_value();
         let price = config.upvote_price;
 
-        // Optional claim attribution — proven against the upvoter's own claim in
-        // historical public state (a read; reveals nothing about the pseudonym).
-        if attribution_type != 0 {
-            let profile_options = NoteGetterOptions::new().set_limit(1);
-            let profile_notes = self.storage.profiles.at(user).get_notes(profile_options);
-            assert(profile_notes.len() == 1, "No profile registered for user");
-            let pseudonym_id = profile_notes.get(0).note.pseudonym_id;
+        // Mandatory claim attribution: prove every non-zero (type, value) against
+        // the upvoter's own claim in historical public state (a read; reveals the
+        // attribute, never the pseudonym), and require at least one.
+        let profile_options = NoteGetterOptions::new().set_limit(1);
+        let profile_notes = self.storage.profiles.at(user).get_notes(profile_options);
+        assert(profile_notes.len() == 1, "No profile registered for user");
+        let pseudonym_id = profile_notes.get(0).note.pseudonym_id;
 
-            let slot =
-                self.storage.claims.at(pseudonym_id).at(attribution_type).get_storage_slot();
-            let attested = public_storage_historical_read(
-                self.context.get_anchor_block_header(),
-                slot,
-                self.address,
-            );
-            assert(attested != 0, "No such claim to attribute");
-            assert(attested == attribution_value, "Attribution does not match claim");
+        let mut attribution_count: u32 = 0;
+        for i in 0..MAX_ATTRIBUTIONS {
+            let attribution_type = attribution_types[i];
+            if attribution_type != 0 {
+                let slot =
+                    self.storage.claims.at(pseudonym_id).at(attribution_type).get_storage_slot();
+                let attested = public_storage_historical_read(
+                    self.context.get_anchor_block_header(),
+                    slot,
+                    self.address,
+                );
+                assert(attested != 0, "No such claim to attribute");
+                assert(attested == attribution_values[i], "Attribution does not match claim");
+                attribution_count += 1;
+            }
         }
+        assert(attribution_count >= 1, "Upvote must attribute at least one claim");
 
         // Debit — single destructive read, setup phase (same reasoning as
         // `post`): an insufficient balance fails this private assert at proving
@@ -516,6 +568,10 @@ pub contract Voice {
             MessageDelivery::onchain_constrained().with_sender(user),
         );
 
+        // Folded-in collect: check now (setup), credit after end_setup.
+        let (total_swept, sweep_mids) =
+            self.internal.check_sweeps(pseudonym_id, sweep_nonces, sweep_amounts);
+
         assert(
             self.context.maybe_msg_sender().is_none(),
             "Sponsored calls must be top of stack",
@@ -535,9 +591,13 @@ pub contract Voice {
             message_id,
             author_share,
             burn,
-            attribution_type,
-            attribution_value,
+            attribution_types,
+            attribution_values,
         );
+
+        if total_swept != 0 {
+            self.internal.credit_sweeps(user, sweep_mids, sweep_amounts, total_swept);
+        }
     }
 
     #[external("public")]
@@ -546,8 +606,8 @@ pub contract Voice {
         message_id: Field,
         author_share: u128,
         burn: u128,
-        attribution_type: Field,
-        attribution_value: Field,
+        attribution_types: [Field; MAX_ATTRIBUTIONS],
+        attribution_values: [Field; MAX_ATTRIBUTIONS],
     ) {
         assert(self.storage.message_author.at(message_id).read() != 0, "Message does not exist");
         self.storage.upvotes.at(message_id).write(self.storage.upvotes.at(message_id).read() + 1);
@@ -555,7 +615,7 @@ pub contract Voice {
             self.storage.earnings.at(message_id).read() + author_share,
         );
         self.storage.total_burned.write(self.storage.total_burned.read() + burn);
-        self.emit(Upvoted { message_id, attribution_type, attribution_value });
+        self.emit(Upvoted { message_id, attribution_types, attribution_values });
     }
 
     // ------------------------------------------------------------------
@@ -781,44 +841,32 @@ pub contract Voice {
     // Sweep: collect a message's earnings pot into private dB notes
     // ------------------------------------------------------------------
 
-    /// Collect the earnings pot of a message you authored. The caller passes the
-    /// pot value it read (`amount`); the public phase asserts the pot still holds
-    /// exactly that and zeroes it. Authorship is enforced by construction:
-    /// `message_id` is recomputed from the *caller's* pseudonym + nonce, so you
-    /// can only ever sweep pots of messages you could have posted.
-    ///
-    /// The balance note is inserted *after* `end_setup`, in the revertible phase:
-    /// if an upvote landed since the client read the pot, the public assert
-    /// reverts and the note is squashed with it — retry with the new amount.
+    /// Collect the earnings pots of up to `MAX_SWEEPS` messages you authored —
+    /// the app's general "collect all" button. For each non-zero slot the caller
+    /// passes the pot value it read (`sweep_amounts[i]`) for the message at
+    /// (its pseudonym, `sweep_nonces[i]`); the setup phase historical-reads and
+    /// matches it EXACTLY before Voice becomes fee payer, so a wrong amount fails
+    /// in private (no tx, no sponsorship) rather than draining the reserve via a
+    /// post-`end_setup` revert. Authorship is enforced by construction (the
+    /// message_id is derived from the *caller's* pseudonym). The credit note and
+    /// pot subtractions are revertible (after `end_setup`), atomic together.
     #[external("private")]
     #[allow_phase_change]
-    fn sweep(user: AztecAddress, nonce: Field, amount: u128) {
-        assert(amount > 0, "Nothing to sweep");
-
+    fn sweep(
+        user: AztecAddress,
+        sweep_nonces: [Field; MAX_SWEEPS],
+        sweep_amounts: [Field; MAX_SWEEPS],
+    ) {
         let profile_options = NoteGetterOptions::new().set_limit(1);
         let profile_notes = self.storage.profiles.at(user).get_notes(profile_options);
         assert(profile_notes.len() == 1, "No profile registered for user");
         let pseudonym_id = profile_notes.get(0).note.pseudonym_id;
-        let message_id = poseidon2_hash([pseudonym_id, nonce]);
 
-        // Gate sponsorship on the EXACT amount against historical public
-        // state BEFORE Voice becomes fee payer. A non-zero-only pre-check
-        // (an earlier version) let anyone with one earning pot spam
-        // `sweep(nonce, wrong_amount)`: the loose check passed, Voice paid the
-        // fee, and `_sweep_public`'s exact assert reverted after end_setup —
-        // squashing the note but draining the reserve for free. Matching the
-        // amount here means a wrong amount fails THIS private assert (no tx
-        // exists, Voice never sponsors). `_sweep_public` still re-checks and
-        // zeroes the pot: its only remaining failure is a genuine upvote race
-        // between this anchor block and inclusion — the honest retry case,
-        // which costs the racer nothing to trigger but also gains them nothing.
-        let earnings_slot = self.storage.earnings.at(message_id).get_storage_slot();
-        let historical_earnings = public_storage_historical_read(
-            self.context.get_anchor_block_header(),
-            earnings_slot,
-            self.address,
-        );
-        assert(historical_earnings == amount as Field, "Earnings do not match amount");
+        // Check in setup (historical reads gate sponsorship on the exact
+        // amounts), do in revertible (the credit note + public pot subtracts).
+        let (total_swept, sweep_mids) =
+            self.internal.check_sweeps(pseudonym_id, sweep_nonces, sweep_amounts);
+        assert(total_swept != 0, "Nothing to sweep");
 
         assert(
             self.context.maybe_msg_sender().is_none(),
@@ -827,22 +875,72 @@ pub contract Voice {
         self.context.set_as_fee_payer();
         self.context.end_setup();
 
-        // Revertible on purpose — must not survive a failed public assert.
-        self.storage.balances.at(user).insert(BalanceNote { balance: amount }).deliver(
+        self.internal.credit_sweeps(user, sweep_mids, sweep_amounts, total_swept);
+    }
+
+    /// Historical-read each requested pot and match its amount EXACTLY (the
+    /// reserve-drain guard: a wrong amount fails here, in the setup phase, so no
+    /// tx exists and Voice never sponsors). Returns the collected total and the
+    /// per-slot message ids. Reads only — safe before `set_as_fee_payer`. Shared
+    /// by `sweep` and the folded-in collect in `post`/`upvote`.
+    #[internal("private")]
+    fn check_sweeps(
+        pseudonym_id: Field,
+        sweep_nonces: [Field; MAX_SWEEPS],
+        sweep_amounts: [Field; MAX_SWEEPS],
+    ) -> (u128, [Field; MAX_SWEEPS]) {
+        let mut total_swept: u128 = 0;
+        let mut sweep_mids: [Field; MAX_SWEEPS] = [0; MAX_SWEEPS];
+        for i in 0..MAX_SWEEPS {
+            if sweep_amounts[i] != 0 {
+                let mid = poseidon2_hash([pseudonym_id, sweep_nonces[i]]);
+                sweep_mids[i] = mid;
+                let slot = self.storage.earnings.at(mid).get_storage_slot();
+                let historical = public_storage_historical_read(
+                    self.context.get_anchor_block_header(),
+                    slot,
+                    self.address,
+                );
+                assert(historical == sweep_amounts[i], "Earnings do not match amount");
+                total_swept += sweep_amounts[i] as u128;
+            }
+        }
+        (total_swept, sweep_mids)
+    }
+
+    /// Credit the collected total and subtract each pot — the revertible "do"
+    /// half of a sweep. Must run AFTER `end_setup`: the credit note and the
+    /// public pot subtractions squash together on any revert (never a credit
+    /// without its subtraction).
+    #[internal("private")]
+    fn credit_sweeps(
+        user: AztecAddress,
+        sweep_mids: [Field; MAX_SWEEPS],
+        sweep_amounts: [Field; MAX_SWEEPS],
+        total_swept: u128,
+    ) {
+        self.storage.balances.at(user).insert(BalanceNote { balance: total_swept }).deliver(
             MessageDelivery::onchain_constrained().with_sender(user),
         );
-
-        self.enqueue_self._sweep_public(message_id, amount);
+        for i in 0..MAX_SWEEPS {
+            if sweep_amounts[i] != 0 {
+                self.enqueue_self._sweep_public(sweep_mids[i], sweep_amounts[i] as u128);
+            }
+        }
     }
 
     #[external("public")]
     #[only_self]
     fn _sweep_public(message_id: Field, amount: u128) {
-        assert(
-            self.storage.earnings.at(message_id).read() == amount,
-            "Earnings changed, retry sweep",
-        );
-        self.storage.earnings.at(message_id).write(0);
+        // Subtract, don't zero: pots only ever grow between the setup-phase
+        // historical read and inclusion (upvotes add; only the author sweeps, and
+        // the wallet never bundles the same pot twice), so `current >= amount`
+        // holds and the delta is left for next time. This makes a folded-in
+        // collect race-safe — a pot that grew mid-tx can't revert the post/upvote
+        // it rode with — and removes the standalone sweep's retry-on-race.
+        let current = self.storage.earnings.at(message_id).read();
+        assert(current >= amount, "Earnings changed, retry sweep");
+        self.storage.earnings.at(message_id).write(current - amount);
     }
 
     // ------------------------------------------------------------------

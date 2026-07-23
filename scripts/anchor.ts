@@ -19,6 +19,8 @@ import { computeSecretHash } from "@aztec/stdlib/hash";
 import { Fr } from "@aztec/foundation/curves/bn254";
 import { parseEventLogs, type Hex } from "viem";
 
+import { withL1Lock } from "../lib/aztec-kit/l1-lock.ts";
+
 export const ANCHOR_SECRET = new Fr(1n);
 
 // The Aztec Inbox's message event. The leaf `hash` + `index` here are the GROUND
@@ -79,15 +81,17 @@ export interface AnchorDeployParams {
 export async function deployVoiceAnchor(params: AnchorDeployParams): Promise<Hex> {
   const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const hash = await client.deployContract({
-    abi: artifact.abi as never,
-    bytecode: artifact.bytecode,
-    args: [
-      l1ContractAddresses.inboxAddress.toString(),
-      params.l2Verifier.toString(),
-      BigInt(rollupVersion.toString()),
-    ] as never,
-  });
+  const hash = await withL1Lock(params.l1PrivateKey, () =>
+    client.deployContract({
+      abi: artifact.abi as never,
+      bytecode: artifact.bytecode,
+      args: [
+        l1ContractAddresses.inboxAddress.toString(),
+        params.l2Verifier.toString(),
+        BigInt(rollupVersion.toString()),
+      ] as never,
+    }),
+  );
   const receipt = await client.waitForTransactionReceipt({ hash });
   if (!receipt.contractAddress) throw new Error("VoiceAnchor deploy produced no address");
   return receipt.contractAddress;
@@ -132,7 +136,7 @@ export async function anchorBlock(params: {
     args: [params.blockNumber, secretHash.toString()] as never,
     account: client.account,
   });
-  const txHash = await client.writeContract(request as never);
+  const txHash = await withL1Lock(params.l1PrivateKey, () => client.writeContract(request as never));
   const receipt = await client.waitForTransactionReceipt({ hash: txHash });
   if (receipt.status !== "success") throw new Error(`anchor tx ${txHash} reverted`);
 
@@ -170,11 +174,13 @@ export async function deployMockRootRegistry(params: {
   circuitRoot: Hex;
 }): Promise<Hex> {
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const hash = await client.deployContract({
-    abi: mockRootRegistryArtifact.abi as never,
-    bytecode: mockRootRegistryArtifact.bytecode,
-    args: [] as never,
-  });
+  const hash = await withL1Lock(params.l1PrivateKey, () =>
+    client.deployContract({
+      abi: mockRootRegistryArtifact.abi as never,
+      bytecode: mockRootRegistryArtifact.bytecode,
+      args: [] as never,
+    }),
+  );
   const receipt = await client.waitForTransactionReceipt({ hash });
   if (!receipt.contractAddress) throw new Error("MockRootRegistry deploy produced no address");
   const registry = receipt.contractAddress;
@@ -189,7 +195,7 @@ export async function deployMockRootRegistry(params: {
       args: [id, root] as never,
       account: client.account,
     });
-    const tx = await client.writeContract(request as never);
+    const tx = await withL1Lock(params.l1PrivateKey, () => client.writeContract(request as never));
     await client.waitForTransactionReceipt({ hash: tx });
   }
   return registry;
@@ -208,16 +214,18 @@ export async function deployRegistryAnchor(params: {
 }): Promise<Hex> {
   const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const hash = await client.deployContract({
-    abi: registryAnchorArtifact.abi as never,
-    bytecode: registryAnchorArtifact.bytecode,
-    args: [
-      l1ContractAddresses.inboxAddress.toString(),
-      params.rootRegistry,
-      params.l2Verifier.toString(),
-      BigInt(rollupVersion.toString()),
-    ] as never,
-  });
+  const hash = await withL1Lock(params.l1PrivateKey, () =>
+    client.deployContract({
+      abi: registryAnchorArtifact.abi as never,
+      bytecode: registryAnchorArtifact.bytecode,
+      args: [
+        l1ContractAddresses.inboxAddress.toString(),
+        params.rootRegistry,
+        params.l2Verifier.toString(),
+        BigInt(rollupVersion.toString()),
+      ] as never,
+    }),
+  );
   const receipt = await client.waitForTransactionReceipt({ hash });
   if (!receipt.contractAddress) throw new Error("RegistryAnchor deploy produced no address");
   return receipt.contractAddress;
@@ -247,7 +255,7 @@ export async function anchorRoots(params: {
     args: [secretHash.toString()] as never,
     account: client.account,
   });
-  const txHash = await client.writeContract(request as never);
+  const txHash = await withL1Lock(params.l1PrivateKey, () => client.writeContract(request as never));
   const receipt = await client.waitForTransactionReceipt({ hash: txHash });
   if (receipt.status !== "success") throw new Error(`anchorRoots tx ${txHash} reverted`);
 
@@ -261,4 +269,27 @@ export async function anchorRoots(params: {
     messageHash,
     messageIndex,
   };
+}
+
+/** Read the roots the RegistryAnchor would post *right now* — read-only, no L1
+ *  write. Mirrors `anchorRoots`' read (`latestRoot(1/2)` off the anchor's bound
+ *  RootRegistry) so callers can detect a zkPassport root rotation (the anchored
+ *  roots gone stale) without spending gas or emitting a message. */
+export async function readAnchorRoots(params: {
+  l1RpcUrl: string;
+  l1ChainId: number;
+  l1PrivateKey: Hex;
+  anchorAddress: Hex;
+}): Promise<{ certRoot: Fr; circuitRoot: Fr }> {
+  const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
+  const secretHash = await computeSecretHash(ANCHOR_SECRET);
+  const { result } = await client.simulateContract({
+    address: params.anchorAddress,
+    abi: registryAnchorArtifact.abi as never,
+    functionName: "anchorRoots" as never,
+    args: [secretHash.toString()] as never,
+    account: client.account,
+  });
+  const [certRoot, circuitRoot] = result as unknown as [Hex, Hex];
+  return { certRoot: Fr.fromString(certRoot), circuitRoot: Fr.fromString(circuitRoot) };
 }

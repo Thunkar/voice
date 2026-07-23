@@ -59,6 +59,14 @@ const MAX_CALLS_PER_BATCH = 4;
 /** A step's idempotency gate (transitively) depends on itself. */
 class GateCycleError extends Error {}
 
+/**
+ * An idempotency gate wants to abort the whole deployment, not signal "not done
+ * → run me". {@link actionGate} re-throws this (like {@link GateCycleError})
+ * instead of swallowing it to `false`, so a gate can hard-stop the run when it
+ * detects unrecoverable on-chain state that later steps would only worsen.
+ */
+export class AbortDeploymentError extends Error {}
+
 function getOrThrow<Value>(map: Map<string, Value>, alias: string, kind: string): Value {
   const value = map.get(alias);
   if (value === undefined) throw new Error(`Unknown ${kind} "${alias}".`);
@@ -225,7 +233,7 @@ export async function runDeployment<C extends Steps>(spec: DeploymentSpec<C>): P
       try {
         return await (step as ActionStep<C>).done(ctx);
       } catch (error) {
-        if (error instanceof GateCycleError) throw error;
+        if (error instanceof GateCycleError || error instanceof AbortDeploymentError) throw error;
         return false; // e.g. a target contract isn't published yet ⇒ not done
       }
     })().finally(() => gateInProgress.delete(alias));

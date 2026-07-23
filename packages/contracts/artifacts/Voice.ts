@@ -15,8 +15,8 @@ export const VoiceContractArtifact = loadContractArtifact(VoiceContractArtifactJ
 
       export type Upvoted = {
         message_id: FieldLike
-attribution_type: FieldLike
-attribution_value: FieldLike
+attribution_types: FieldLike[]
+attribution_values: FieldLike[]
       }
     
 
@@ -225,8 +225,8 @@ total_burned: {
     /** offchain_receive(messages: struct) */
     offchain_receive: ((messages: { ciphertext: FieldLike[], recipient: AztecAddressLike, tx_hash: OptionLike<FieldLike>, anchor_block_timestamp: (bigint | number) }[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** post(user: struct, content: array, parent_id: field, nonce: field) */
-    post: ((user: AztecAddressLike, content: FieldLike[], parent_id: FieldLike, nonce: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** post(user: struct, content: array, parent_id: field, nonce: field, sweep_nonces: array, sweep_amounts: array) */
+    post: ((user: AztecAddressLike, content: FieldLike[], parent_id: FieldLike, nonce: FieldLike, sweep_nonces: FieldLike[], sweep_amounts: FieldLike[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** public_dispatch(selector: field) */
     public_dispatch: ((selector: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -249,8 +249,8 @@ total_burned: {
     /** set_verifier(claim_type: field, verifier: struct, reward: integer) */
     set_verifier: ((claim_type: FieldLike, verifier: AztecAddressLike, reward: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** sweep(user: struct, nonce: field, amount: integer) */
-    sweep: ((user: AztecAddressLike, nonce: FieldLike, amount: (bigint | number)) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** sweep(user: struct, sweep_nonces: array, sweep_amounts: array) */
+    sweep: ((user: AztecAddressLike, sweep_nonces: FieldLike[], sweep_amounts: FieldLike[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
     /** sync_state(scope: struct) */
     sync_state: ((scope: AztecAddressLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
@@ -258,8 +258,8 @@ total_burned: {
     /** topup(user: struct, amount: integer, secret: field, message_leaf_index: field) */
     topup: ((user: AztecAddressLike, amount: (bigint | number), secret: FieldLike, message_leaf_index: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
 
-    /** upvote(user: struct, message_id: field, attribution_type: field, attribution_value: field) */
-    upvote: ((user: AztecAddressLike, message_id: FieldLike, attribution_type: FieldLike, attribution_value: FieldLike) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
+    /** upvote(user: struct, message_id: field, attribution_types: array, attribution_values: array, sweep_nonces: array, sweep_amounts: array) */
+    upvote: ((user: AztecAddressLike, message_id: FieldLike, attribution_types: FieldLike[], attribution_values: FieldLike[], sweep_nonces: FieldLike[], sweep_amounts: FieldLike[]) => ContractFunctionInteraction) & Pick<ContractMethod, 'selector'>;
   };
 
   
@@ -276,22 +276,30 @@ total_burned: {
             }
         },
         {
-            "name": "attribution_type",
+            "name": "attribution_types",
             "type": {
-                "kind": "field"
+                "kind": "array",
+                "length": 4,
+                "type": {
+                    "kind": "field"
+                }
             }
         },
         {
-            "name": "attribution_value",
+            "name": "attribution_values",
             "type": {
-                "kind": "field"
+                "kind": "array",
+                "length": 4,
+                "type": {
+                    "kind": "field"
+                }
             }
         }
     ],
     "path": "Voice::Upvoted"
 },
-        eventSelector: EventSelector.fromString("0xab53763b"),
-        fieldNames: ["message_id","attribution_type","attribution_value"],
+        eventSelector: EventSelector.fromString("0x46bbdc02"),
+        fieldNames: ["message_id","attribution_types","attribution_values"],
       },
 Registered: {
         abiType: {
