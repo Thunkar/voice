@@ -399,11 +399,12 @@ async function writeAppDeployment(
 }
 
 /**
- * zkPassport dev/sandbox mode: ZKR mock passports (which prove against the
- * *Sepolia* registry) vs real passports (*mainnet* — the SDK picks the registry
- * chain purely from this flag). Env `ZKP_DEV_MODE` overrides (1 = mock, 0 = real);
- * defaults to mock on local only. Shared by the app config and the verifier ctor
- * so they can't drift.
+ * zkPassport "dev mode": selects which registry CHAIN the SDK proves against —
+ * `devMode` true ⇒ Sepolia registry, false ⇒ mainnet — and whether ZKR *sandbox*
+ * passports are allowed. Env `ZKP_DEV_MODE` overrides (1 = Sepolia/sandbox-ok,
+ * 0 = mainnet); defaults to on for local only. Shared by the app config and the
+ * SDK request so they can't drift. NOTE: this does NOT dictate the accepted
+ * nullifier type — see `zkpAcceptedNullifierType`.
  */
 function zkpDevMode(network: NetworkName): boolean {
   return process.env.ZKP_DEV_MODE !== undefined
@@ -413,11 +414,17 @@ function zkpDevMode(network: NetworkName): boolean {
 
 /**
  * Accepted zkPassport NullifierType pinned into the verifier ctor. The app
- * requests NON_SALTED (0); a ZKR *sandbox* passport emits its mock twin
- * NON_SALTED_MOCK (2). (When Voice moves to vOPRF the app will request SALTED (1)
- * → 1/3 here — bump this alongside the app's `uniqueIdentifierType`.)
+ * requests NON_SALTED, but the value the phone emits depends on the PASSPORT, not
+ * on devMode: a REAL passport emits NON_SALTED (0) even under devMode, while a ZKR
+ * *sandbox* passport emits the mock twin NON_SALTED_MOCK (2). So this is decoupled
+ * from `zkpDevMode`: it defaults to 2 in dev (sandbox passports) / 0 in prod, but
+ * `ZKP_NULLIFIER_TYPE` overrides it — e.g. to run REAL passports against the
+ * Sepolia registry set `ZKP_DEV_MODE=1` (Sepolia) + `ZKP_NULLIFIER_TYPE=0` (real).
+ * (When Voice moves to vOPRF the app requests SALTED (1) → set 1/3 here.)
  */
 function zkpAcceptedNullifierType(network: NetworkName): Fr {
+  const override = process.env.ZKP_NULLIFIER_TYPE;
+  if (override !== undefined) return new Fr(BigInt(override));
   return new Fr(zkpDevMode(network) ? 2n : 0n);
 }
 

@@ -23,6 +23,7 @@ import { txProgress } from "./tx_progress.ts";
 
 import type { VoiceContract } from "@voice/contracts/Voice";
 import { stringToFields, fieldsToString, NAME_FIELDS, CONTENT_FIELDS } from "@voice/contracts/encoding";
+import { nationalityBadge } from "./nationality.ts";
 import {
   parseSshSig,
   buildSshBlob,
@@ -270,8 +271,10 @@ export function claimLabel(info: ClaimInfo | undefined, value: bigint): string {
       const frac = ((value % 10n ** 18n) / 10n ** 14n).toString().padStart(4, "0");
       return `🎗 funded ${whole}.${frac} FJ`;
     }
-    case "mock":
-      return info.type === "2" ? "18+" : `📍 ${fieldsToString([value])}`;
+    case "mock": // local (faucet) age/nationality twins
+    case "zkpassport": // real passport (testnet/mainnet): nationality = packed
+      // alpha-3 (e.g. 4543312 → "ESP" → "🇪🇸 ESP"), age18 = binary marker.
+      return info.type === "2" ? "18+" : nationalityBadge(fieldsToString([value]));
     default:
       return value.toString();
   }
