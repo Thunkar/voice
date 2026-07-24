@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Fast gate: build (contracts compile+codegen, app bundle) + typecheck.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup
+
+      - name: Build (contracts + app)
+        run: npm run build
+
+      - name: Typecheck app
+        run: npm run typecheck -w @voice/app
+
+  # TXE contract tests (aztec test). Only checks that fire before end_setup +
+  # non-sponsored admin fns — see CLAUDE.md ("TXE cannot host these sponsored
+  # entrypoints"). Needs the built artifacts from `build`.
+  contracts:
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup
+
+      - name: Build contracts
+        run: npm run build:contracts
+
+      - name: Run contract (TXE) tests
+        run: npm run test:contracts
+
+  # Integration tests against an in-process Aztec network (setupLocalNetwork) —
+  # no sandbox/`aztec start` needed. This is where the sponsored-entrypoint
+  # happy paths + multi-step flows actually run (real phases/fees).
+  integration:
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup
+
+      - name: Build (contracts + app)
+        run: npm run build
+
+      - name: Run integration tests
+        run: npm run test:integration
+
+  # Playwright e2e: needs a real local network + a local deploy first.
+  e2e:
+    runs-on: ubuntu-latest
+    needs: build
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: ./.github/actions/setup
+
+      - name: Build (contracts + app)
+        run: npm run build
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Start local Aztec network
+        run: nohup aztec start --local-network > /tmp/aztec-local-network.log 2>&1 &
+
+      - name: Wait for local network
+        run: |
+          for i in $(seq 1 60); do
+            if curl -s -o /dev/null http://localhost:8080; then
+              echo "Local network is up."
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Local network did not come up in time." >&2
+          cat /tmp/aztec-local-network.log
+          exit 1
+
+      - name: Deploy Voice to the local network
+        run: npm run deploy
+
+      - name: Run e2e tests
+        run: npm run test:e2e
+        env:
+          CI: "1"
+
+      - name: Upload local-network log
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aztec-local-network-log
+          path: /tmp/aztec-local-network.log
+          retention-days: 7
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

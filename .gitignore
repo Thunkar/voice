@@ -9,8 +9,16 @@ packages/contracts/codegenCache.json
 packages/app/dist/
 packages/app/.vite/
 
-# generated per-environment deployment manifests (written by `npm run deploy`)
-packages/app/src/deployments/
+# vercel CLI project link (written by `vercel link` / `vercel pull`)
+.vercel/
+packages/app/.vercel/
+
+# generated per-environment deployment manifests (written by `npm run deploy`).
+# Only the local one is ignored: it's per-developer/ephemeral (fresh contract
+# addresses every time the local network restarts). Real networks (testnet,
+# eventually mainnet) are committed — Vercel builds the app straight from git
+# and has no other way to learn the deployed addresses.
+packages/app/src/deployments/local.json
 
 # deploy framework resume state (pending bridge claims + resolved addresses)
 .deploy-state/
