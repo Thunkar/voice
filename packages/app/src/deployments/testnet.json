@@ -16,6 +16,7 @@
   },
   "zkPassport": {
     "domain": "voice",
+    "projectID": "9f758140-2b77-46ce-a6d0-feb48cb50758",
     "scope": "voice",
     "devMode": true
   },
@@ -122,12 +123,12 @@
     "google": {
       "authUrl": "https://accounts.google.com/o/oauth2/v2/auth",
       "jwksUrl": "https://www.googleapis.com/oauth2/v3/certs",
-      "clientId": ""
+      "clientId": "968210177100-voeuq5nr26bdco1enpkvq6nsmt47tsiq.apps.googleusercontent.com"
     },
     "microsoft": {
       "authUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
       "jwksUrl": "https://login.microsoftonline.com/common/discovery/v2.0/keys",
-      "clientId": ""
+      "clientId": "678ad3f5-4ab3-40ad-8ca4-de34d4262910"
     }
   }
 }

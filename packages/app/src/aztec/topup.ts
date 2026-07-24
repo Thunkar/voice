@@ -5,11 +5,19 @@
  *
  * Two ways to sign the L1 side:
  *   - local: the well-known anvil dev key (it's a public test key; no wallet
- *     dance needed for the dev loop) + the faucet handler mints the FJ.
- *   - real networks: an EIP-6963 wallet; the faucet handler mints on testnet,
- *     otherwise the signer's own FJ is transferred.
+ *     dance needed for the dev loop) + the faucet handler mints the FJ. This
+ *     path uses `L1FeeJuicePortalManager` (from @aztec/aztec.js), which is
+ *     fine for a raw-key signer.
+ *   - real networks: an EIP-6963 wallet. `L1FeeJuicePortalManager` can't be
+ *     used here — it signs via `L1TxUtils`, which always calls
+ *     `walletClient.signTransaction` (`eth_signTransaction`) and broadcasts
+ *     the raw tx itself; browser wallets (MetaMask et al.) don't implement
+ *     `eth_signTransaction`, only `eth_sendTransaction`. So this branch
+ *     drives the same mint/approve/depositToAztecPublic sequence directly
+ *     via `walletClient.writeContract` (`eth_sendTransaction`), mirroring
+ *     aztec-kit's apps/bridge.
  */
-import { createWalletClient, custom, defineChain, http, publicActions } from "viem";
+import { createWalletClient, custom, defineChain, http, parseEventLogs, publicActions } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import type { AztecNode } from "@aztec/aztec.js/node";
 import type { AztecAddress } from "@aztec/aztec.js/addresses";
@@ -18,6 +26,10 @@ import { isL1ToL2MessageReady } from "@aztec/aztec.js/messaging";
 import { createAztecNodeDebugClient } from "@aztec/stdlib/interfaces/client";
 import { createLogger } from "@aztec/foundation/log";
 import { Fr } from "@aztec/aztec.js/fields";
+import { computeSecretHash } from "@aztec/stdlib/hash";
+import { FeeJuicePortalAbi } from "@aztec/l1-artifacts/FeeJuicePortalAbi";
+import { TestERC20Abi } from "@aztec/l1-artifacts/TestERC20Abi";
+import { FeeAssetHandlerAbi } from "@aztec/l1-artifacts/FeeAssetHandlerAbi";
 
 import type { Deployment } from "./deployment.ts";
 import type { Eip1193Provider } from "./eth_claim.ts";
@@ -54,31 +66,30 @@ export async function bridgeForTopup(
   amountWei: bigint,
   ethProvider?: Eip1193Provider,
 ): Promise<BridgedDeposit> {
-  const chain = l1Chain(deployment);
-  let client;
   if (deployment.network === "local") {
-    client = createWalletClient({
-      account: privateKeyToAccount(ANVIL_DEV_KEY),
-      chain,
-      transport: http(deployment.ethRpcUrl),
-    }).extend(publicActions);
-  } else {
-    if (!ethProvider) throw new Error("Connect an Ethereum wallet to top up");
-    const accounts = (await ethProvider.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
-    client = createWalletClient({
-      account: accounts[0],
-      chain,
-      transport: custom(ethProvider as never),
-    }).extend(publicActions);
+    return bridgeWithPortalManager(deployment, node, voice, amountWei);
   }
+  if (!ethProvider) throw new Error("Connect an Ethereum wallet to top up");
+  return bridgeWithWallet(deployment, node, voice, amountWei, ethProvider);
+}
 
-  const portal = await L1FeeJuicePortalManager.new(
-    node,
-    client as never,
-    createLogger("voice:topup"),
-  );
-  // Mint from the faucet when the signer holds no FJ (local + testnet both
-  // run a handler); otherwise bridge the signer's own balance.
+/** Local-only: signs with the well-known anvil dev key via `L1FeeJuicePortalManager`
+ *  (raw-key signing is fine here — no browser wallet involved). */
+async function bridgeWithPortalManager(
+  deployment: Deployment,
+  node: AztecNode,
+  voice: AztecAddress,
+  amountWei: bigint,
+): Promise<BridgedDeposit> {
+  const client = createWalletClient({
+    account: privateKeyToAccount(ANVIL_DEV_KEY),
+    chain: l1Chain(deployment),
+    transport: http(deployment.ethRpcUrl),
+  }).extend(publicActions);
+
+  const portal = await L1FeeJuicePortalManager.new(node, client as never, createLogger("voice:topup"));
+  // Mint from the faucet when the signer holds no FJ; otherwise bridge the
+  // signer's own balance.
   const tokenManager = portal.getTokenManager();
   const hasFaucet = tokenManager.handlerAddress !== undefined;
   const l1Balance = await tokenManager.getL1TokenBalance(client.account.address);
@@ -89,6 +100,107 @@ export async function bridgeForTopup(
     claimSecret: claim.claimSecret,
     messageLeafIndex: claim.messageLeafIndex,
     messageHash: Fr.fromString(claim.messageHash),
+  };
+}
+
+/**
+ * Real networks: drives the same mint/approve/depositToAztecPublic sequence
+ * `L1FeeJuicePortalManager.bridgeTokensPublic` runs, but via
+ * `walletClient.writeContract` (`eth_sendTransaction`) instead of
+ * `L1TxUtils` (`eth_signTransaction` + raw broadcast) — the former is what
+ * browser wallets actually support.
+ */
+async function bridgeWithWallet(
+  deployment: Deployment,
+  node: AztecNode,
+  voice: AztecAddress,
+  amountWei: bigint,
+  ethProvider: Eip1193Provider,
+): Promise<BridgedDeposit> {
+  const chain = l1Chain(deployment);
+  const accounts = (await ethProvider.request({ method: "eth_requestAccounts" })) as `0x${string}`[];
+  const account = accounts[0];
+  const walletClient = createWalletClient({ chain, transport: custom(ethProvider as never) });
+  const publicClient = createWalletClient({ chain, transport: custom(ethProvider as never) }).extend(
+    publicActions,
+  );
+
+  const {
+    l1ContractAddresses: { feeJuiceAddress, feeJuicePortalAddress, feeAssetHandlerAddress },
+  } = await node.getNodeInfo();
+  if (feeJuiceAddress.isZero() || feeJuicePortalAddress.isZero()) {
+    throw new Error("Fee Juice portal not deployed on L1");
+  }
+  const feeJuice = feeJuiceAddress.toString() as `0x${string}`;
+  const feeJuicePortal = feeJuicePortalAddress.toString() as `0x${string}`;
+  const handler =
+    feeAssetHandlerAddress && !feeAssetHandlerAddress.isZero()
+      ? (feeAssetHandlerAddress.toString() as `0x${string}`)
+      : undefined;
+
+  // Mint from the faucet when the signer holds no FJ; otherwise bridge the
+  // signer's own balance.
+  const l1Balance = await publicClient.readContract({
+    address: feeJuice,
+    abi: TestERC20Abi,
+    functionName: "balanceOf",
+    args: [account],
+  });
+  const mint = handler !== undefined && l1Balance < amountWei;
+  const amountToBridge = mint
+    ? await publicClient.readContract({
+        address: handler!,
+        abi: FeeAssetHandlerAbi,
+        functionName: "mintAmount",
+      })
+    : amountWei;
+
+  if (mint) {
+    const mintHash = await walletClient.writeContract({
+      address: handler!,
+      abi: FeeAssetHandlerAbi,
+      functionName: "mint",
+      args: [account],
+      account,
+      chain,
+    });
+    await publicClient.waitForTransactionReceipt({ hash: mintHash });
+  }
+
+  const approveHash = await walletClient.writeContract({
+    address: feeJuice,
+    abi: TestERC20Abi,
+    functionName: "approve",
+    args: [feeJuicePortal, amountToBridge],
+    account,
+    chain,
+  });
+  await publicClient.waitForTransactionReceipt({ hash: approveHash });
+
+  const claimSecret = Fr.random();
+  const claimSecretHash = await computeSecretHash(claimSecret);
+  const depositHash = await walletClient.writeContract({
+    address: feeJuicePortal,
+    abi: FeeJuicePortalAbi,
+    functionName: "depositToAztecPublic",
+    args: [voice.toString() as `0x${string}`, amountToBridge, claimSecretHash.toString() as `0x${string}`],
+    account,
+    chain,
+  });
+  const receipt = await publicClient.waitForTransactionReceipt({ hash: depositHash });
+
+  const [deposited] = parseEventLogs({
+    abi: FeeJuicePortalAbi,
+    eventName: "DepositToAztecPublic",
+    logs: receipt.logs,
+  });
+  if (!deposited) throw new Error("depositToAztecPublic emitted no DepositToAztecPublic event");
+
+  return {
+    claimAmount: amountToBridge,
+    claimSecret,
+    messageLeafIndex: deposited.args.index,
+    messageHash: Fr.fromString(deposited.args.key),
   };
 }
 
