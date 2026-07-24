@@ -23,6 +23,34 @@ import { withL1Lock } from "../lib/aztec-kit/l1-lock.ts";
 
 export const ANCHOR_SECRET = new Fr(1n);
 
+/** True when `err` (any depth of viem's nested `cause` chain) is a "nonce too
+ *  low" RPC rejection. Seen sporadically against local anvil under load — the
+ *  client has no nonce manager (see l1-lock.ts), so it re-reads the `pending`
+ *  nonce fresh on every call; a stale read here is anvil-side bookkeeping
+ *  lag, not a client-side race (withL1Lock already serializes submit+receipt). */
+function isNonceTooLow(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let i = 0; i < 10 && cur; i++) {
+    const details = (cur as { details?: unknown }).details;
+    if (typeof details === "string" && details.includes("nonce too low")) return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+/** Run a locked L1 write, retrying the WHOLE callback (fresh nonce read included)
+ *  a few times if anvil reports "nonce too low" — a plain transport-level retry
+ *  would just resubmit the same stale nonce and fail identically. */
+async function withL1LockRetrying<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await withL1Lock(key, fn);
+    } catch (err) {
+      if (attempt >= 5 || !isNonceTooLow(err)) throw err;
+    }
+  }
+}
+
 // The Aztec Inbox's message event. The leaf `hash` + `index` here are the GROUND
 // TRUTH for the L1→L2 message; we must NOT use the values returned by
 // `simulateContract`, because the Inbox leaf incorporates the global message
@@ -81,7 +109,7 @@ export interface AnchorDeployParams {
 export async function deployVoiceAnchor(params: AnchorDeployParams): Promise<Hex> {
   const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+  const receipt = await withL1LockRetrying(params.l1PrivateKey, async () => {
     const hash = await client.deployContract({
       abi: artifact.abi as never,
       bytecode: artifact.bytecode,
@@ -136,7 +164,7 @@ export async function anchorBlock(params: {
     args: [params.blockNumber, secretHash.toString()] as never,
     account: client.account,
   });
-  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+  const receipt = await withL1LockRetrying(params.l1PrivateKey, async () => {
     const txHash = await client.writeContract(request as never);
     return client.waitForTransactionReceipt({ hash: txHash });
   });
@@ -176,7 +204,7 @@ export async function deployMockRootRegistry(params: {
   circuitRoot: Hex;
 }): Promise<Hex> {
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const deployReceipt = await withL1Lock(params.l1PrivateKey, async () => {
+  const deployReceipt = await withL1LockRetrying(params.l1PrivateKey, async () => {
     const hash = await client.deployContract({
       abi: mockRootRegistryArtifact.abi as never,
       bytecode: mockRootRegistryArtifact.bytecode,
@@ -197,7 +225,7 @@ export async function deployMockRootRegistry(params: {
       args: [id, root] as never,
       account: client.account,
     });
-    await withL1Lock(params.l1PrivateKey, async () => {
+    await withL1LockRetrying(params.l1PrivateKey, async () => {
       const tx = await client.writeContract(request as never);
       return client.waitForTransactionReceipt({ hash: tx });
     });
@@ -218,7 +246,7 @@ export async function deployRegistryAnchor(params: {
 }): Promise<Hex> {
   const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+  const receipt = await withL1LockRetrying(params.l1PrivateKey, async () => {
     const hash = await client.deployContract({
       abi: registryAnchorArtifact.abi as never,
       bytecode: registryAnchorArtifact.bytecode,
@@ -259,7 +287,7 @@ export async function anchorRoots(params: {
     args: [secretHash.toString()] as never,
     account: client.account,
   });
-  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+  const receipt = await withL1LockRetrying(params.l1PrivateKey, async () => {
     const txHash = await client.writeContract(request as never);
     return client.waitForTransactionReceipt({ hash: txHash });
   });
