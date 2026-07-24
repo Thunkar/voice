@@ -1,0 +1,179 @@
+name: Deploy to Vercel
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Single Vercel project for @voice/app. Production = pushes to main, preview =
+# PRs against main. Triggered off the CI run finishing (not directly on push/
+# pull_request) so a red CI never produces a deploy — see the `gate` job.
+#
+# The app has no runtime env-var config: everything it needs (contract address,
+# verifier addresses, OIDC client config, claim registry) comes from the
+# COMMITTED packages/app/src/deployments/testnet.json, written once by a human
+# running `npm run deploy:testnet` locally and committed to git (see .gitignore
+# — only deployments/local.json stays ignored). This workflow does not deploy
+# the Voice contract; it only builds and ships the frontend against whatever
+# deployment JSON is already in the repo.
+# ─────────────────────────────────────────────────────────────────────────────
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      production:
+        description: "Deploy to production (false → preview deploy)"
+        required: false
+        default: true
+        type: boolean
+
+env:
+  VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+  VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: deploy-${{ github.workflow }}-${{ github.event.workflow_run.head_branch || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.decide.outputs.deploy }}
+      slot: ${{ steps.decide.outputs.slot }}
+      head_sha: ${{ steps.decide.outputs.head_sha }}
+      pr_number: ${{ steps.decide.outputs.pr_number }}
+    steps:
+      - name: Decide target + authorize
+        id: decide
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const out = (k, v) => core.setOutput(k, v);
+            out('deploy', 'false');
+            const skip = (msg) => core.info(`Not deploying: ${msg}`);
+
+            if (context.eventName === 'workflow_dispatch') {
+              const branch = context.ref.replace('refs/heads/', '');
+              if (branch !== 'main') return skip(`unsupported dispatch branch ${branch}`);
+              out('head_sha', context.sha);
+              out('slot', context.payload.inputs.production !== 'false' ? 'production' : 'preview');
+              out('deploy', 'true');
+              return;
+            }
+
+            const run = context.payload.workflow_run;
+            out('head_sha', run.head_sha);
+
+            if (run.event === 'push') {
+              if (run.head_branch === 'main') {
+                out('slot', 'production');
+                out('deploy', 'true');
+              } else {
+                skip(`push to ${run.head_branch} does not deploy`);
+              }
+              return;
+            }
+
+            if (run.event === 'pull_request') {
+              let pr = (run.pull_requests || [])[0];
+              if (!pr) {
+                const { data } = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner: context.repo.owner, repo: context.repo.repo, commit_sha: run.head_sha,
+                });
+                pr = data.find((p) => p.state === 'open');
+              }
+              if (!pr) return skip('no open PR for this CI run');
+              out('pr_number', String(pr.number));
+
+              const { data: full } = await github.rest.pulls.get({
+                owner: context.repo.owner, repo: context.repo.repo, pull_number: pr.number,
+              });
+              if (full.base.ref !== 'main') return skip(`PR base ${full.base.ref} not deployable`);
+
+              // Guard building untrusted PR code with secrets: trusted author or
+              // an explicit deploy-preview label.
+              const trusted = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+              const labels = (full.labels || []).map((l) => l.name);
+              if (!trusted.includes(full.author_association) && !labels.includes('deploy-preview')) {
+                return skip(
+                  `PR #${pr.number} from ${full.author_association} without deploy-preview label`,
+                );
+              }
+
+              out('slot', 'preview');
+              out('deploy', 'true');
+              return;
+            }
+
+            skip(`CI event ${run.event} does not deploy`);
+
+  deploy:
+    runs-on: ubuntu-latest
+    needs: [gate]
+    if: needs.gate.outputs.deploy == 'true'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ needs.gate.outputs.head_sha }}
+
+      - uses: ./.github/actions/setup
+
+      - name: Build contracts (generates the artifacts @voice/app imports)
+        run: npm run build:contracts
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+
+      - name: Pull Vercel environment
+        run: vercel pull --yes --environment=${{ needs.gate.outputs.slot }} --token=${{ secrets.VERCEL_TOKEN }} --cwd packages/app
+
+      - name: Build and deploy
+        id: deploy
+        run: |
+          if [ "${{ needs.gate.outputs.slot }}" = "production" ]; then
+            vercel build --prod --token=${{ secrets.VERCEL_TOKEN }} --cwd packages/app
+            DEPLOY_URL=$(vercel deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }} --archive=tgz --yes --cwd packages/app)
+          else
+            vercel build --token=${{ secrets.VERCEL_TOKEN }} --cwd packages/app
+            DEPLOY_URL=$(vercel deploy --prebuilt --token=${{ secrets.VERCEL_TOKEN }} --archive=tgz --yes --cwd packages/app)
+          fi
+          echo "url=$DEPLOY_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Comment deployment URL on PR
+        if: needs.gate.outputs.pr_number != ''
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const prNumber = ${{ needs.gate.outputs.pr_number }};
+            const marker = '<!-- voice-deploy-url -->';
+            const body = `${marker}\n🚀 Deployed to Vercel: ${{ steps.deploy.outputs.url }}`;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              issue_number: prNumber,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                comment_id: existing.id,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                issue_number: prNumber,
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                body,
+              });
+            }

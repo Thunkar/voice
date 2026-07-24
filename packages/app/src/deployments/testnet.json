@@ -1,0 +1,133 @@
+{
+  "network": "testnet",
+  "nodeUrl": "https://v5.testnet.rpc2.aztec-labs.com",
+  "chainId": "11155111",
+  "rollupVersion": "1821665230",
+  "salt": "0x0000000000000000000000000000000000000000000000000000000000000001",
+  "contractAddress": "0x065eae0bc45eabc1db7a7e0523a9fbd9b134dc23847b52c7ac5020c38b5a2a48",
+  "verifiers": {
+    "google": "0x1b95fbf63cb95c7e4a74711fc4a4298bb102c9a7719125cfccf177db6d2e0bad",
+    "microsoft": "0x096094c7851e8f4730f7c9fb801c626df58b3a656f8a3ab696af2f4688799d58",
+    "ethState": "0x1a424e25c55f6b1c64343839792f9d11ee9999df58be51d7348aa5051aaf47a5",
+    "ssh": "0x05a192c7c07a2bf3860c67acb0d6ee49c7459bda76c216a1e0b1969923b7d250",
+    "sshEd25519": "0x0ed397f763379af1c71af6ef1c7672cea08348f5765b112055bc7bf1002b38f5",
+    "sshRsa": "0x27b83fa6872592122d0361722a8b20ad5ce3f17205a032be0b24013f458c6ca8",
+    "zkpassport": "0x221d8451c3641dd8c08185e72a3cd33102f153e03de7a43b2d2e41a9b8cd269b"
+  },
+  "zkPassport": {
+    "domain": "voice",
+    "scope": "voice",
+    "devMode": true
+  },
+  "ethAnchor": "0xed1d4a01c88ab40871f2e14334e7a0e73b2107cc",
+  "ensRegistry": "0x55e93751ce3f24c41c17c9a81c2e20fa623c9b48",
+  "saleHook": "0x009093443BbEcC0b981De69fAC5947e91713C9Ed",
+  "saleSlot": "3",
+  "ethRpcUrl": "https://rpc.sepolia.ethpandaops.io",
+  "config": {
+    "post_price": "10",
+    "reply_price": "5",
+    "upvote_price": "2",
+    "author_share_bps": "7500",
+    "register_grant": "0",
+    "wei_per_db": "1000000000000000"
+  },
+  "claims": [
+    {
+      "type": "1",
+      "name": "Nationality",
+      "reward": "75",
+      "kind": "zkpassport",
+      "query": "nationality"
+    },
+    {
+      "type": "2",
+      "name": "18 or older",
+      "reward": "50",
+      "kind": "zkpassport",
+      "query": "age"
+    },
+    {
+      "type": "3",
+      "name": "Workplace (Google)",
+      "reward": "150",
+      "kind": "oidc",
+      "provider": "google",
+      "circuit": "org_jwt"
+    },
+    {
+      "type": "4",
+      "name": "Workplace (Microsoft 365)",
+      "reward": "150",
+      "kind": "oidc",
+      "provider": "microsoft",
+      "circuit": "org_jwt_ms"
+    },
+    {
+      "type": "7",
+      "name": "ETH balance (≥ 1 ETH)",
+      "reward": "200",
+      "kind": "eth-balance"
+    },
+    {
+      "type": "8",
+      "name": "ENS name",
+      "reward": "120",
+      "kind": "ens"
+    },
+    {
+      "type": "13",
+      "name": "ERC-20 balance",
+      "reward": "90",
+      "kind": "erc20"
+    },
+    {
+      "type": "14",
+      "name": "NFT holder",
+      "reward": "110",
+      "kind": "erc721"
+    },
+    {
+      "type": "19",
+      "name": "Aztec token sale",
+      "reward": "120",
+      "kind": "sale"
+    },
+    {
+      "type": "15",
+      "name": "GitHub SSH key",
+      "reward": "80",
+      "kind": "ssh"
+    },
+    {
+      "type": "16",
+      "name": "GitHub SSH key (ed25519)",
+      "reward": "80",
+      "kind": "ssh-ed25519"
+    },
+    {
+      "type": "18",
+      "name": "GitHub SSH key (RSA)",
+      "reward": "80",
+      "kind": "ssh-rsa"
+    },
+    {
+      "type": "17",
+      "name": "Supporter",
+      "reward": "0",
+      "kind": "supporter"
+    }
+  ],
+  "oidc": {
+    "google": {
+      "authUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+      "jwksUrl": "https://www.googleapis.com/oauth2/v3/certs",
+      "clientId": ""
+    },
+    "microsoft": {
+      "authUrl": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+      "jwksUrl": "https://login.microsoftonline.com/common/discovery/v2.0/keys",
+      "clientId": ""
+    }
+  }
+}
