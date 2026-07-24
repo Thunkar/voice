@@ -81,8 +81,8 @@ export interface AnchorDeployParams {
 export async function deployVoiceAnchor(params: AnchorDeployParams): Promise<Hex> {
   const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const hash = await withL1Lock(params.l1PrivateKey, () =>
-    client.deployContract({
+  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+    const hash = await client.deployContract({
       abi: artifact.abi as never,
       bytecode: artifact.bytecode,
       args: [
@@ -90,9 +90,9 @@ export async function deployVoiceAnchor(params: AnchorDeployParams): Promise<Hex
         params.l2Verifier.toString(),
         BigInt(rollupVersion.toString()),
       ] as never,
-    }),
-  );
-  const receipt = await client.waitForTransactionReceipt({ hash });
+    });
+    return client.waitForTransactionReceipt({ hash });
+  });
   if (!receipt.contractAddress) throw new Error("VoiceAnchor deploy produced no address");
   return receipt.contractAddress;
 }
@@ -136,9 +136,11 @@ export async function anchorBlock(params: {
     args: [params.blockNumber, secretHash.toString()] as never,
     account: client.account,
   });
-  const txHash = await withL1Lock(params.l1PrivateKey, () => client.writeContract(request as never));
-  const receipt = await client.waitForTransactionReceipt({ hash: txHash });
-  if (receipt.status !== "success") throw new Error(`anchor tx ${txHash} reverted`);
+  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+    const txHash = await client.writeContract(request as never);
+    return client.waitForTransactionReceipt({ hash: txHash });
+  });
+  if (receipt.status !== "success") throw new Error(`anchor tx ${receipt.transactionHash} reverted`);
 
   // blockHash is deterministic (blockhash(n)); the message hash/index come from
   // the receipt event (simulate's values are index-stale under concurrency).
@@ -174,16 +176,16 @@ export async function deployMockRootRegistry(params: {
   circuitRoot: Hex;
 }): Promise<Hex> {
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const hash = await withL1Lock(params.l1PrivateKey, () =>
-    client.deployContract({
+  const deployReceipt = await withL1Lock(params.l1PrivateKey, async () => {
+    const hash = await client.deployContract({
       abi: mockRootRegistryArtifact.abi as never,
       bytecode: mockRootRegistryArtifact.bytecode,
       args: [] as never,
-    }),
-  );
-  const receipt = await client.waitForTransactionReceipt({ hash });
-  if (!receipt.contractAddress) throw new Error("MockRootRegistry deploy produced no address");
-  const registry = receipt.contractAddress;
+    });
+    return client.waitForTransactionReceipt({ hash });
+  });
+  if (!deployReceipt.contractAddress) throw new Error("MockRootRegistry deploy produced no address");
+  const registry = deployReceipt.contractAddress;
   for (const [id, root] of [
     [CERTIFICATE_REGISTRY_ID, params.certRoot],
     [CIRCUIT_REGISTRY_ID, params.circuitRoot],
@@ -195,8 +197,10 @@ export async function deployMockRootRegistry(params: {
       args: [id, root] as never,
       account: client.account,
     });
-    const tx = await withL1Lock(params.l1PrivateKey, () => client.writeContract(request as never));
-    await client.waitForTransactionReceipt({ hash: tx });
+    await withL1Lock(params.l1PrivateKey, async () => {
+      const tx = await client.writeContract(request as never);
+      return client.waitForTransactionReceipt({ hash: tx });
+    });
   }
   return registry;
 }
@@ -214,8 +218,8 @@ export async function deployRegistryAnchor(params: {
 }): Promise<Hex> {
   const { l1ContractAddresses, rollupVersion } = await params.node.getNodeInfo();
   const client = l1Client(params.l1RpcUrl, params.l1ChainId, params.l1PrivateKey);
-  const hash = await withL1Lock(params.l1PrivateKey, () =>
-    client.deployContract({
+  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+    const hash = await client.deployContract({
       abi: registryAnchorArtifact.abi as never,
       bytecode: registryAnchorArtifact.bytecode,
       args: [
@@ -224,9 +228,9 @@ export async function deployRegistryAnchor(params: {
         params.l2Verifier.toString(),
         BigInt(rollupVersion.toString()),
       ] as never,
-    }),
-  );
-  const receipt = await client.waitForTransactionReceipt({ hash });
+    });
+    return client.waitForTransactionReceipt({ hash });
+  });
   if (!receipt.contractAddress) throw new Error("RegistryAnchor deploy produced no address");
   return receipt.contractAddress;
 }
@@ -255,9 +259,13 @@ export async function anchorRoots(params: {
     args: [secretHash.toString()] as never,
     account: client.account,
   });
-  const txHash = await withL1Lock(params.l1PrivateKey, () => client.writeContract(request as never));
-  const receipt = await client.waitForTransactionReceipt({ hash: txHash });
-  if (receipt.status !== "success") throw new Error(`anchorRoots tx ${txHash} reverted`);
+  const receipt = await withL1Lock(params.l1PrivateKey, async () => {
+    const txHash = await client.writeContract(request as never);
+    return client.waitForTransactionReceipt({ hash: txHash });
+  });
+  if (receipt.status !== "success") {
+    throw new Error(`anchorRoots tx ${receipt.transactionHash} reverted`);
+  }
 
   // Roots are deterministic contract returns; the message hash/index come from
   // the receipt event (simulate's values are index-stale under concurrency).
