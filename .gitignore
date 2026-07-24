@@ -1,6 +1,10 @@
 # dependencies
 node_modules/
 
+# turbo's local task cache
+.turbo/
+packages/*/.turbo/
+
 # noir build output (artifacts/ is committed; target/ is not)
 packages/contracts/target/
 packages/contracts/codegenCache.json

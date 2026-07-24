@@ -55,12 +55,23 @@ runs:
         echo "$HOME/.aztec/versions/$V/internal-bin" >> "$GITHUB_PATH"
         echo "$HOME/.aztec/versions/$V/node_modules/.bin" >> "$GITHUB_PATH"
 
-    - name: Cache Noir build artifacts
+    # Turbo's own cache (keyed internally by content hash of each task's inputs)
+    # plus the actual build outputs it restores on a hit. Keying the GH Actions
+    # cache entry on github.sha means every job in the same CI run shares the
+    # exact same entry: `build` writes it once, `contracts`/`integration`/`e2e`
+    # restore it and `turbo run build` becomes a no-op replay (see turbo.json).
+    # The restore-keys fallback still helps across runs (a PR's later push
+    # reuses the previous push's turbo cache for anything unchanged).
+    - name: Cache turbo outputs
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: |
+          .turbo
+          packages/*/.turbo
           packages/contracts/target
-          packages/contracts/*/target
-        key: noir-${{ runner.os }}-${{ steps.aztec-version.outputs.version }}-${{ hashFiles('packages/contracts/**/Nargo.toml', 'packages/contracts/**/*.nr') }}
+          packages/contracts/artifacts
+          packages/contracts/codegenCache.json
+          packages/app/dist
+        key: turbo-${{ runner.os }}-${{ steps.aztec-version.outputs.version }}-${{ github.sha }}
         restore-keys: |
-          noir-${{ runner.os }}-${{ steps.aztec-version.outputs.version }}-
+          turbo-${{ runner.os }}-${{ steps.aztec-version.outputs.version }}-

@@ -7,15 +7,17 @@
   "workspaces": [
     "packages/*"
   ],
+  "packageManager": "npm@11.12.1",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "build:contracts": "npm run build -w @voice/contracts",
+    "build:contracts": "turbo run build --filter=@voice/contracts",
     "build:l1": "cd packages/l1 && forge build && node extract-artifacts.mjs",
     "dev": "npm run dev -w @voice/app",
-    "build:app": "npm run build -w @voice/app",
-    "build": "npm run build -w @voice/contracts && npm run build -w @voice/app",
+    "build:app": "turbo run build --filter=@voice/app",
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
     "test": "npm run test -w @voice/contracts && npm run test:integration",
     "test:contracts": "npm run test -w @voice/contracts",
     "test:integration": "vitest run --root test/integration",
@@ -49,6 +51,7 @@
     "@zkpassport/sdk": "^0.16.1",
     "@zkpassport/utils": "^0.37.3",
     "noir-jwt": "^0.4.5",
+    "turbo": "^2.10.6",
     "typescript": "~5.7.3",
     "viem": "^2.21.0",
     "vitest": "^3.0.0"
