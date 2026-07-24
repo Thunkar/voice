@@ -289,6 +289,15 @@ describe("Voice (in-process network, all txs sponsored by the contract)", () => 
     ).rejects.toThrow(/Earnings do not match amount|Earnings changed/i);
   });
 
+  it("rejects sweeping with no pots given", async () => {
+    // All-zero amounts skip check_sweeps' loop body entirely, so total_swept
+    // stays 0 and the "Nothing to sweep" assert fires. Needs alice's real
+    // profile (registered above), so this can't live in the TXE tier.
+    await expect(
+      voice.methods.sweep(alice, ...NO_SWEEP).send(sponsoredOpts(alice)),
+    ).rejects.toThrow(/Nothing to sweep/i);
+  });
+
   it("rejects a second upvote from the same account", async () => {
     const [types, values] = attribution([COUNTRY_TYPE, COUNTRY_ES]);
     await expect(

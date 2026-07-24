@@ -173,12 +173,10 @@ unconstrained fn test_set_config_zero_wei_fails() {
     env.call_public(admin, Voice::at(voice_address).set_config(bad));
 }
 
-#[test(should_fail_with = "Nothing to sweep")]
-unconstrained fn test_sweep_zero_fails() {
-    let (mut env, voice_address, _) = setup();
-    let alice = env.create_light_account();
-    call_sponsored(env, alice, Voice::at(voice_address).sweep(alice, [1, 0, 0, 0], [0, 0, 0, 0]));
-}
+// sweep's zero-amount rejection ("Nothing to sweep") needs a registered
+// profile, which means ending the setup phase — so it lives in the
+// integration tier (voice.test.ts) alongside the other sweep tests, same as
+// the exact-amount reserve-drain case noted below.
 
 // ---------------------------------------------------------------------
 // Verifier registry (admin curation, init-once per claim type)
