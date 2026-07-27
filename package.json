@@ -20,7 +20,7 @@
     "typecheck": "turbo run typecheck",
     "test": "npm run test -w @voice/contracts && npm run test:integration",
     "test:contracts": "npm run test -w @voice/contracts",
-    "test:integration": "vitest run --root test/integration",
+    "test:integration": "node scripts/run-integration.mjs",
     "test:e2e": "playwright test",
     "deploy": "node scripts/deploy.ts --network local",
     "deploy:testnet": "node scripts/deploy.ts --network testnet",

@@ -34,8 +34,14 @@ import { FeeAssetHandlerAbi } from "@aztec/l1-artifacts/FeeAssetHandlerAbi";
 import type { Deployment } from "./deployment.ts";
 import type { Eip1193Provider } from "./eth_claim.ts";
 
-/** Anvil's account #0 key — public dev material, local networks only. */
-const ANVIL_DEV_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+/**
+ * Anvil's account #1 key — public dev material, local networks only. Mirrors
+ * `LOCAL_L1_FUNDER_KEY` in scripts/networks.ts, and for the same reason:
+ * account #0 is the local network's own sequencer publisher / validator, so
+ * signing from it makes our bridge txs race the node's block publications for
+ * nonces and anvil rejects the loser with "nonce too low".
+ */
+const ANVIL_DEV_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
 export type TopupPhase = "bridge" | "wait" | "mint";
 
@@ -88,13 +94,34 @@ async function bridgeWithPortalManager(
   }).extend(publicActions);
 
   const portal = await L1FeeJuicePortalManager.new(node, client as never, createLogger("voice:topup"));
-  // Mint from the faucet when the signer holds no FJ; otherwise bridge the
-  // signer's own balance.
   const tokenManager = portal.getTokenManager();
   const hasFaucet = tokenManager.handlerAddress !== undefined;
-  const l1Balance = await tokenManager.getL1TokenBalance(client.account.address);
-  const mint = hasFaucet && l1Balance < amountWei;
-  const claim = await portal.bridgeTokensPublic(voice, mint ? undefined : amountWei, mint);
+
+  // Top the signer up to `amountWei` FIRST, then bridge exactly what was asked
+  // for. Minting has to be its own step: `bridgeTokensPublic(to, amount, mint)`
+  // asserts `amount === handler.mintAmount()` whenever `mint` is true, so the
+  // one call cannot both mint and bridge a user-chosen amount — asking it to
+  // would either throw or (passing `undefined`) quietly bridge the faucet's
+  // whole mintAmount instead of the requested top-up.
+  let l1Balance = await tokenManager.getL1TokenBalance(client.account.address);
+  if (hasFaucet) {
+    // The faucet mints a fixed slug per call, so a large top-up may need
+    // several. Bounded so a handler that mints nothing can't spin forever.
+    for (let i = 0; i < 10 && l1Balance < amountWei; i++) {
+      await tokenManager.mint(client.account.address);
+      const next = await tokenManager.getL1TokenBalance(client.account.address);
+      if (next === l1Balance) break;
+      l1Balance = next;
+    }
+  }
+  if (l1Balance < amountWei) {
+    throw new Error(
+      `L1 signer ${client.account.address} holds ${l1Balance} Fee Juice, short of the ` +
+        `${amountWei} needed to top up${hasFaucet ? " (faucet did not cover it)" : " and no faucet is available"}.`,
+    );
+  }
+
+  const claim = await portal.bridgeTokensPublic(voice, amountWei, false);
   return {
     claimAmount: claim.claimAmount,
     claimSecret: claim.claimSecret,

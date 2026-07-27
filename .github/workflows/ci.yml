@@ -52,7 +52,12 @@ jobs:
   integration:
     runs-on: ubuntu-latest
     needs: build
-    timeout-minutes: 30
+    # A clean pass is ~26 min (≈3 min setup + a ≈23 min suite), so the old
+    # 30-min cap left no room for `run-integration.mjs` to rerun a failed file
+    # — and the slowest file (eth_balance_realproof, real bb proving) is ~5 min
+    # on its own. Budget for the suite plus a couple of reruns, so a flake
+    # surfaces as a rerun rather than as a timeout.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
       - uses: ./.github/actions/setup
