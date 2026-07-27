@@ -84,6 +84,26 @@ FPC + currency ledger in one. Read PLAN.md (architecture) and PROGRESS.md
   neither can be farmed. `packages/l1` builds the Solidity side (`forge`);
   `build:l1` extracts VoiceAnchor + RegistryAnchor + MockRootRegistry via
   `extract-artifacts.mjs` (committed).
+- **Local L1 writes never sign with anvil account #0.** The Aztec local network
+  (`setupLocalNetwork` / `aztec start --local-network`) gives index 0 of anvil's
+  default mnemonic to its sequencer publisher, its validator, AND the L1
+  contract deploy, and the automine sequencer publishes an L1 tx per L2 block.
+  Anything of ours signing from that account interleaves with those
+  publications on one nonce sequence and anvil rejects the loser with "nonce
+  too low" — this was the dominant CI flake. `withL1Lock` (`lib/aztec-kit`)
+  only serializes writes inside OUR process, so it cannot help there; it is
+  sufficient only because `LOCAL_L1_FUNDER_KEY` (scripts/networks.ts) and the
+  app's local `ANVIL_DEV_KEY` (`packages/app/src/aztec/topup.ts`) both point at
+  index **1**, which nothing else touches. Keep new local L1 write paths on
+  that key.
+- `npm run test:integration` goes through `scripts/run-integration.mjs`, which
+  reruns only the test *files* that failed (each owns its own network, so a
+  rerun is independent) up to `INTEGRATION_ATTEMPTS` (default 3) and prints a
+  `::warning::` naming every retried file. That absorbs the local network's own
+  races — time-warp `Invalid expiration timestamp`, pruned-checkpoint
+  `Reference block … not found` — which we can't fix from this repo. It is not
+  a place to park our own bugs: a file that fails every attempt still fails CI,
+  and a file that keeps showing up in the warnings is a bug to chase.
 - String encoding: 31-byte chunks, right-aligned per field
   (`packages/contracts/lib/encoding.ts`) — contract, tests, and app must agree.
 - Claim types (single reference: `CLAIM_REGISTRY` in scripts/deploy.ts, also

@@ -34,8 +34,14 @@ import { FeeAssetHandlerAbi } from "@aztec/l1-artifacts/FeeAssetHandlerAbi";
 import type { Deployment } from "./deployment.ts";
 import type { Eip1193Provider } from "./eth_claim.ts";
 
-/** Anvil's account #0 key — public dev material, local networks only. */
-const ANVIL_DEV_KEY = "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+/**
+ * Anvil's account #1 key — public dev material, local networks only. Mirrors
+ * `LOCAL_L1_FUNDER_KEY` in scripts/networks.ts, and for the same reason:
+ * account #0 is the local network's own sequencer publisher / validator, so
+ * signing from it makes our bridge txs race the node's block publications for
+ * nonces and anvil rejects the loser with "nonce too low".
+ */
+const ANVIL_DEV_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
 export type TopupPhase = "bridge" | "wait" | "mint";
 

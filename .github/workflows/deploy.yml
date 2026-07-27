@@ -72,12 +72,28 @@ jobs:
             out('head_sha', run.head_sha);
 
             if (run.event === 'push') {
-              if (run.head_branch === 'main') {
-                out('slot', 'production');
-                out('deploy', 'true');
-              } else {
-                skip(`push to ${run.head_branch} does not deploy`);
+              if (run.head_branch !== 'main') {
+                return skip(`push to ${run.head_branch} does not deploy`);
               }
+
+              // A CI run only reaches here once it is green, and a red run can be
+              // re-run by hand later — so completions do NOT arrive in commit
+              // order. Without this check, re-running an older commit's CI after a
+              // newer commit already shipped would roll production BACKWARDS onto
+              // the older sha. Only deploy when the run's sha is still main's tip;
+              // otherwise the newer commit's own run is the one that should win.
+              const { data: mainRef } = await github.rest.repos.getBranch({
+                owner: context.repo.owner, repo: context.repo.repo, branch: 'main',
+              });
+              if (mainRef.commit.sha !== run.head_sha) {
+                return skip(
+                  `${run.head_sha.slice(0, 7)} is no longer main's tip ` +
+                  `(now ${mainRef.commit.sha.slice(0, 7)}) — skipping stale production deploy`,
+                );
+              }
+
+              out('slot', 'production');
+              out('deploy', 'true');
               return;
             }
 

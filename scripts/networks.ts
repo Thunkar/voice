@@ -176,11 +176,23 @@ export const L1_DEFAULTS: Record<
 };
 
 /**
- * Anvil's first pre-funded dev key — used only for the local network.
+ * Anvil's SECOND pre-funded dev key — used only for the local network.
  * Published and non-secret; lets CI + dev loops work with zero configuration.
+ *
+ * Deliberately not the *first* key (0xf39Fd6…, index 0 of anvil's default
+ * "test test test … junk" mnemonic): the Aztec local network hands that exact
+ * account to its sequencer publisher, its validator, AND the L1 contract
+ * deploy (see `createLocalNetwork` — all three derive index 0 of
+ * `DefaultMnemonic`). The automine sequencer publishes an L1 tx per L2 block,
+ * so sharing the account means our anchor/bridge writes and the node's
+ * publications interleave on one nonce sequence and anvil rejects the loser
+ * with "nonce too low". `withL1Lock` cannot fix that — it only serializes the
+ * writes on *our* side of the process, and the node's publisher is not behind
+ * it. Signing from index 1 (also pre-funded with 10000 ETH) gives our writes a
+ * nonce sequence nobody else touches, which is what makes the lock sufficient.
  */
 export const LOCAL_L1_FUNDER_KEY =
-  "0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80";
+  "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
 /**
  * Picks the L1 funder key for the target network. `bridgeFeeJuice` itself
@@ -188,7 +200,9 @@ export const LOCAL_L1_FUNDER_KEY =
  * this helper just chooses which key signs the tx.
  *
  *   L1_FUNDER_KEY env set     → use it.
- *   local network, env unset  → anvil's first dev key (has ETH for gas).
+ *   local network, env unset  → anvil's second dev key (has ETH for gas, and
+ *                               is not the node's own publisher account — see
+ *                               {@link LOCAL_L1_FUNDER_KEY}).
  *   remote network, env unset → undefined (bridgeFeeJuice generates a random key).
  */
 export function resolveL1Funder(
