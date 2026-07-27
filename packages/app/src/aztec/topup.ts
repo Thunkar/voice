@@ -94,13 +94,34 @@ async function bridgeWithPortalManager(
   }).extend(publicActions);
 
   const portal = await L1FeeJuicePortalManager.new(node, client as never, createLogger("voice:topup"));
-  // Mint from the faucet when the signer holds no FJ; otherwise bridge the
-  // signer's own balance.
   const tokenManager = portal.getTokenManager();
   const hasFaucet = tokenManager.handlerAddress !== undefined;
-  const l1Balance = await tokenManager.getL1TokenBalance(client.account.address);
-  const mint = hasFaucet && l1Balance < amountWei;
-  const claim = await portal.bridgeTokensPublic(voice, mint ? undefined : amountWei, mint);
+
+  // Top the signer up to `amountWei` FIRST, then bridge exactly what was asked
+  // for. Minting has to be its own step: `bridgeTokensPublic(to, amount, mint)`
+  // asserts `amount === handler.mintAmount()` whenever `mint` is true, so the
+  // one call cannot both mint and bridge a user-chosen amount — asking it to
+  // would either throw or (passing `undefined`) quietly bridge the faucet's
+  // whole mintAmount instead of the requested top-up.
+  let l1Balance = await tokenManager.getL1TokenBalance(client.account.address);
+  if (hasFaucet) {
+    // The faucet mints a fixed slug per call, so a large top-up may need
+    // several. Bounded so a handler that mints nothing can't spin forever.
+    for (let i = 0; i < 10 && l1Balance < amountWei; i++) {
+      await tokenManager.mint(client.account.address);
+      const next = await tokenManager.getL1TokenBalance(client.account.address);
+      if (next === l1Balance) break;
+      l1Balance = next;
+    }
+  }
+  if (l1Balance < amountWei) {
+    throw new Error(
+      `L1 signer ${client.account.address} holds ${l1Balance} Fee Juice, short of the ` +
+        `${amountWei} needed to top up${hasFaucet ? " (faucet did not cover it)" : " and no faucet is available"}.`,
+    );
+  }
+
+  const claim = await portal.bridgeTokensPublic(voice, amountWei, false);
   return {
     claimAmount: claim.claimAmount,
     claimSecret: claim.claimSecret,
