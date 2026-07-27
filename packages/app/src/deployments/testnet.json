@@ -15,7 +15,7 @@
     "zkpassport": "0x221d8451c3641dd8c08185e72a3cd33102f153e03de7a43b2d2e41a9b8cd269b"
   },
   "zkPassport": {
-    "domain": "voice",
+    "domain": "voice.anothercoffeefor.me",
     "projectID": "9f758140-2b77-46ce-a6d0-feb48cb50758",
     "scope": "voice",
     "devMode": true
