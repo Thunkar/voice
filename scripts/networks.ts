@@ -157,7 +157,7 @@ export function voiceNetwork(network: VoiceNetwork): VoiceNetworkConfig {
 /** Aztec node JSON-RPC URL per deployable network. */
 export const NETWORK_URLS: Record<NetworkName, string> = {
   local: "http://localhost:8080",
-  testnet: "https://v5.testnet.rpc2.aztec-labs.com",
+  testnet: "https://v5.testnet.rpc.aztec-labs.com",
 };
 
 /** L1 RPC + chain id per deployable network. Single source: {@link VOICE_NETWORKS}'s L1 backing. */
