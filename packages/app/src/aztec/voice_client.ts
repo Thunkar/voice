@@ -13,6 +13,7 @@ import { Fr } from "@aztec/aztec.js/fields";
 import { AztecAddress } from "@aztec/aztec.js/addresses";
 import { NO_FROM } from "@aztec/aztec.js/account";
 import { NO_WAIT, type ContractFunctionInteraction } from "@aztec/aztec.js/contracts";
+import type { ContractArtifact } from "@aztec/aztec.js/abi";
 import { getPublicEvents } from "@aztec/aztec.js/events";
 import { deriveMasterMessageSigningSecretKey } from "@aztec/stdlib/keys";
 import { poseidon2Hash } from "@aztec/foundation/crypto/poseidon";
@@ -352,49 +353,78 @@ export class VoiceClient {
 
     onPhase?.("register");
     const { VoiceContract, VoiceContractArtifact } = await loadVoiceContract();
-    const instance = await node.getContract(
-      AztecAddress.fromStringUnsafe(deployment.contractAddress),
-    );
-    if (!instance) {
-      throw new Error(
-        `Voice is not published at ${deployment.contractAddress} on "${deployment.network}". ` +
-          "Run `npm run deploy` first, then reload.",
-      );
+    const voiceAddress = AztecAddress.fromStringUnsafe(deployment.contractAddress);
+    // Registration is persisted (sqlite-opfs, rollup-keyed), so on every reload
+    // after the first the PXE already has the instance + its class: skip the
+    // node round-trip and the re-register. Voice's own artifact is loaded either
+    // way — `VoiceContract.at` needs it, as does the feed's event decoding.
+    if (!(await wallet.hasContract(voiceAddress))) {
+      const instance = await node.getContract(voiceAddress);
+      if (!instance) {
+        throw new Error(
+          `Voice is not published at ${deployment.contractAddress} on "${deployment.network}". ` +
+            "Run `npm run deploy` first, then reload.",
+        );
+      }
+      await wallet.registerContract(instance, VoiceContractArtifact);
     }
-    await wallet.registerContract(instance, VoiceContractArtifact);
-    const voice = VoiceContract.at(instance.address, wallet);
+    const voice = VoiceContract.at(voiceAddress, wallet);
 
-    // Verifiers are called from Voice.claim / register_with_claim, so the
-    // wallet needs each one it might dispatch to.
-    const { OrgVerifierContractArtifact } = await loadOrgVerifierContract();
-    const { EthStateVerifierContractArtifact } = await loadEthStateVerifierContract();
-    const { SshVerifierContractArtifact } = await loadSshVerifierContract();
-    const { SshEd25519VerifierContractArtifact } = await loadSshEd25519VerifierContract();
-    const { SshRsaVerifierContractArtifact } = await loadSshRsaVerifierContract();
-    const { ZkPassportVerifierContractArtifact } = await loadZkPassportVerifierContract();
-    // Every OIDC provider shares the OrgVerifier artifact (one instance each);
-    // the ETH-state + SSH verifiers have their own. Drive the list off the
-    // registry so widening providers needs no change here.
+    // Verifiers are called from Voice.claim / register_with_claim, so the wallet
+    // needs each one it might dispatch to. Every OIDC provider shares the
+    // OrgVerifier artifact (one instance each); the ETH-state + SSH verifiers
+    // have their own. Drive the list off the registry so widening providers
+    // needs no change here.
+    //
+    // The artifacts stay behind thunks: they're ~19 MB of JSON across the seven
+    // contracts, and each import costs a chunk fetch + `loadContractArtifact` +
+    // the class-id hashing `registerContractClass` does. A warm PXE store needs
+    // none of that, so `hasContract` (a local read) gates the import itself —
+    // not just the registration.
     const oidcProviders = deployment.claims
       .filter((c) => c.kind === "oidc" && c.provider)
       .map((c) => c.provider!);
-    const verifierArtifacts = [
+    const verifiers: Array<readonly [string, () => Promise<ContractArtifact>]> = [
       ...oidcProviders.map(
-        (p) => [deployment.verifiers[p], OrgVerifierContractArtifact] as const,
+        (p) =>
+          [
+            deployment.verifiers[p],
+            async () => (await loadOrgVerifierContract()).OrgVerifierContractArtifact,
+          ] as const,
       ),
-      [deployment.verifiers.ethState, EthStateVerifierContractArtifact],
-      [deployment.verifiers.ssh, SshVerifierContractArtifact],
-      [deployment.verifiers.sshEd25519, SshEd25519VerifierContractArtifact],
-      [deployment.verifiers.sshRsa, SshRsaVerifierContractArtifact],
+      [
+        deployment.verifiers.ethState,
+        async () => (await loadEthStateVerifierContract()).EthStateVerifierContractArtifact,
+      ],
+      [
+        deployment.verifiers.ssh,
+        async () => (await loadSshVerifierContract()).SshVerifierContractArtifact,
+      ],
+      [
+        deployment.verifiers.sshEd25519,
+        async () => (await loadSshEd25519VerifierContract()).SshEd25519VerifierContractArtifact,
+      ],
+      [
+        deployment.verifiers.sshRsa,
+        async () => (await loadSshRsaVerifierContract()).SshRsaVerifierContractArtifact,
+      ],
       // Only once the deploy has wired the zkPassport verifier.
       ...(deployment.verifiers.zkpassport
-        ? [[deployment.verifiers.zkpassport, ZkPassportVerifierContractArtifact] as const]
+        ? [
+            [
+              deployment.verifiers.zkpassport,
+              async () =>
+                (await loadZkPassportVerifierContract()).ZkPassportVerifierContractArtifact,
+            ] as const,
+          ]
         : []),
-    ] as const;
+    ];
     await Promise.all(
-      verifierArtifacts.map(async ([address, artifact]) => {
-        const found = await node.getContract(AztecAddress.fromStringUnsafe(address));
-        if (found) await wallet.registerContract(found, artifact);
+      verifiers.map(async ([address, loadArtifact]) => {
+        const addr = AztecAddress.fromStringUnsafe(address);
+        if (await wallet.hasContract(addr)) return;
+        const found = await node.getContract(addr);
+        if (found) await wallet.registerContract(found, await loadArtifact());
       }),
     );
 

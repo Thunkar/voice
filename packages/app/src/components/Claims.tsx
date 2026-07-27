@@ -37,6 +37,31 @@ export interface ClaimActions {
   onZkPassport: (query: ZkPassportQuery) => void;
 }
 
+/**
+ * The claims still worth offering — what this panel renders, and what callers
+ * (the Fund switch) need to know before choosing a default tab.
+ *
+ * "supporter" is a pseudoclaim earned by topping up, not something to verify
+ * here — it shows as a badge once earned, never as a claimable row.
+ *
+ * "GitHub SSH key" is one logical claim over three key types (ecdsa = 15,
+ * ed25519 = 16, rsa = 18): keep a single row (the ecdsa entry) whose paste form
+ * auto-detects the type, drop it once earned via ANY of them, and never render
+ * the ed25519/rsa entries as rows of their own.
+ */
+export function unclaimedClaims(claims: ClaimStatus[]): ClaimStatus[] {
+  const isGithub = (k: string) => k === "ssh" || k === "ssh-ed25519" || k === "ssh-rsa";
+  const hasGithub = claims.some((c) => isGithub(c.info.kind) && c.value !== 0n);
+  return claims.filter(
+    (c) =>
+      c.value === 0n &&
+      c.info.kind !== "supporter" &&
+      c.info.kind !== "ssh-ed25519" &&
+      c.info.kind !== "ssh-rsa" &&
+      !(c.info.kind === "ssh" && hasGithub),
+  );
+}
+
 /** One wallet-picking flow shared by every ETH-wallet row. `pick` runs `use`
  * with the sole wallet, or defers to a picker dialog that calls `choose`. */
 function useEthWallet() {
@@ -76,6 +101,7 @@ export function Claims({
   disabled = false,
   heading = "Verify & earn",
   subheading = "prove things about yourself — on your device, in zero knowledge",
+  chrome = true,
 }: {
   claims: ClaimStatus[];
   phase: VerifyPhase | null;
@@ -90,6 +116,9 @@ export function Claims({
   /** Card header — overridable so the same panel reads right at registration. */
   heading?: string;
   subheading?: string;
+  /** Draw the card frame + heading. False when nested (the Fund switch supplies
+   * both), so the rows don't sit in a box inside a box. */
+  chrome?: boolean;
 }) {
   const [threshold, setThreshold] = useState("1");
   const [ensLabel, setEnsLabel] = useState("");
@@ -101,23 +130,7 @@ export function Claims({
   const [localError, setLocalError] = useState<string | null>(null);
   const { wallets, setWallets, pick, choose } = useEthWallet();
 
-  // "supporter" is a pseudoclaim earned by topping up, not something to verify
-  // here — it shows as a badge once earned, never as a claimable row.
-  //
-  // "GitHub SSH key" is one logical claim over two curves (ecdsa = type 15,
-  // ed25519 = type 16): show a single row (the ecdsa entry) whose paste form
-  // auto-detects the curve, hide it once earned via EITHER curve, and never
-  // render the ed25519 entry as its own row.
-  const isGithub = (k: string) => k === "ssh" || k === "ssh-ed25519" || k === "ssh-rsa";
-  const hasGithub = claims.some((c) => isGithub(c.info.kind) && c.value !== 0n);
-  const unclaimed = claims.filter(
-    (c) =>
-      c.value === 0n &&
-      c.info.kind !== "supporter" &&
-      c.info.kind !== "ssh-ed25519" &&
-      c.info.kind !== "ssh-rsa" &&
-      !(c.info.kind === "ssh" && hasGithub),
-  );
+  const unclaimed = unclaimedClaims(claims);
   if (unclaimed.length === 0) return null;
 
   const busy = phase !== null;
@@ -323,11 +336,16 @@ export function Claims({
   };
 
   return (
-    <section className={css.card} aria-label="Verify claims and earn dB">
-      <div className={css.headerRow}>
-        <span className={css.title}>{heading}</span>
-        <span className={css.subtitle}>{subheading}</span>
-      </div>
+    <section
+      className={chrome ? css.card : css.bare}
+      aria-label="Verify claims and earn dB"
+    >
+      {chrome && (
+        <div className={css.headerRow}>
+          <span className={css.title}>{heading}</span>
+          <span className={css.subtitle}>{subheading}</span>
+        </div>
+      )}
       <ul className={css.list}>
         {unclaimed.map((c) => (
           <li className={css.row} key={c.info.type}>

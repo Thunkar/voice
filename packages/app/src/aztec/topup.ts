@@ -43,6 +43,38 @@ import type { Eip1193Provider } from "./eth_claim.ts";
  */
 const ANVIL_DEV_KEY = "0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d";
 
+/** Faucet mints to attempt when the L1 signer is short (see the call site). */
+const MAX_FAUCET_MINTS = 3;
+
+/** How much talking one fixed top-up buys (see `fixedTopup`). */
+export const TOPUP_POSTS = 100n;
+
+/**
+ * The fixed top-up size on real networks, priced in posts rather than in FJ or
+ * dB: `TOPUP_POSTS` posts' worth at the deployed config. At testnet's numbers
+ * (post_price 10, wei_per_db 1e15) that's 1,000 dB for 1 FJ.
+ *
+ * Why fixed rather than user-chosen: the L1 faucet mints an indivisible 1000 FJ
+ * per call, so the only real choice is how much of that slug to bridge, and every
+ * answer under it behaves identically. A dB box there buys nothing and invites an
+ * order-of-magnitude typo into a wallet-signed L1 tx. The first top-up mints once;
+ * the leftover funds later ones with no L1 mint at all. Local keeps the free-form
+ * box — the dev loop wants exact amounts.
+ *
+ * Deriving from `post_price × wei_per_db` (rather than pinning a wei constant)
+ * keeps this honest if the dB:FJ ratio is ever re-tuned: a hard-coded 1 FJ would
+ * silently become 1 dB — not even one post — at a 1:1 ratio. It does assume the
+ * result fits inside the faucet's slug; if it ever doesn't, the bridge below
+ * fails with the exact shortfall rather than quietly bridging less.
+ */
+export function fixedTopup(
+  postPrice: bigint,
+  weiPerDb: bigint,
+): { db: bigint; wei: bigint } {
+  const db = TOPUP_POSTS * postPrice;
+  return { db, wei: db * weiPerDb };
+}
+
 export type TopupPhase = "bridge" | "wait" | "mint";
 
 export interface BridgedDeposit {
@@ -165,40 +197,52 @@ async function bridgeWithWallet(
       ? (feeAssetHandlerAddress.toString() as `0x${string}`)
       : undefined;
 
-  // Mint from the faucet when the signer holds no FJ; otherwise bridge the
-  // signer's own balance.
-  const l1Balance = await publicClient.readContract({
-    address: feeJuice,
-    abi: TestERC20Abi,
-    functionName: "balanceOf",
-    args: [account],
-  });
-  const mint = handler !== undefined && l1Balance < amountWei;
-  const amountToBridge = mint
-    ? await publicClient.readContract({
-        address: handler!,
-        abi: FeeAssetHandlerAbi,
-        functionName: "mintAmount",
-      })
-    : amountWei;
-
-  if (mint) {
-    const mintHash = await walletClient.writeContract({
-      address: handler!,
-      abi: FeeAssetHandlerAbi,
-      functionName: "mint",
+  const feeJuiceBalance = () =>
+    publicClient.readContract({
+      address: feeJuice,
+      abi: TestERC20Abi,
+      functionName: "balanceOf",
       args: [account],
-      account,
-      chain,
     });
-    await publicClient.waitForTransactionReceipt({ hash: mintHash });
+
+  // Top the signer up to `amountWei` FIRST, then bridge EXACTLY that — the same
+  // shape as the local path, and for the same reason. The faucet handler mints a
+  // fixed slug per call (1000 FJ on testnet), so bridging its mint wholesale is
+  // what made "top up 50 dB" mint 1,000,000 dB instead: 1000 FJ / wei_per_db
+  // (1e15) = 1e6. Whatever the mint leaves over stays on the user's L1 address
+  // and funds later top-ups with no further mint tx.
+  let l1Balance = await feeJuiceBalance();
+  if (l1Balance < amountWei && handler !== undefined) {
+    // Each mint is a wallet-signed L1 tx, and one already covers ~1e6 dB, so a
+    // second is only ever needed for an absurd top-up: bound it tightly rather
+    // than walk the user through a pile of signatures.
+    for (let i = 0; i < MAX_FAUCET_MINTS && l1Balance < amountWei; i++) {
+      const mintHash = await walletClient.writeContract({
+        address: handler,
+        abi: FeeAssetHandlerAbi,
+        functionName: "mint",
+        args: [account],
+        account,
+        chain,
+      });
+      await publicClient.waitForTransactionReceipt({ hash: mintHash });
+      const next = await feeJuiceBalance();
+      if (next === l1Balance) break; // handler minted nothing — don't spin
+      l1Balance = next;
+    }
+  }
+  if (l1Balance < amountWei) {
+    throw new Error(
+      `${account} holds ${l1Balance} Fee Juice, short of the ${amountWei} needed to top up` +
+        `${handler !== undefined ? " (faucet did not cover it)" : " and no faucet is available on this network"}.`,
+    );
   }
 
   const approveHash = await walletClient.writeContract({
     address: feeJuice,
     abi: TestERC20Abi,
     functionName: "approve",
-    args: [feeJuicePortal, amountToBridge],
+    args: [feeJuicePortal, amountWei],
     account,
     chain,
   });
@@ -210,7 +254,7 @@ async function bridgeWithWallet(
     address: feeJuicePortal,
     abi: FeeJuicePortalAbi,
     functionName: "depositToAztecPublic",
-    args: [voice.toString() as `0x${string}`, amountToBridge, claimSecretHash.toString() as `0x${string}`],
+    args: [voice.toString() as `0x${string}`, amountWei, claimSecretHash.toString() as `0x${string}`],
     account,
     chain,
   });
@@ -224,7 +268,7 @@ async function bridgeWithWallet(
   if (!deposited) throw new Error("depositToAztecPublic emitted no DepositToAztecPublic event");
 
   return {
-    claimAmount: amountToBridge,
+    claimAmount: amountWei,
     claimSecret,
     messageLeafIndex: deposited.args.index,
     messageHash: Fr.fromString(deposited.args.key),

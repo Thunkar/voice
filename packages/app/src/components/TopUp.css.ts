@@ -1,14 +1,12 @@
 import { style } from "@vanilla-extract/css";
 import { vars } from "../theme.css.ts";
 
+/** Frameless: this panel always renders inside the Fund switch's card, so the
+ *  frame (and the heading) come from there. */
 export const card = style({
-  background: vars.color.surface,
-  border: `1px solid ${vars.color.border}`,
-  borderRadius: vars.radius.lg,
-  padding: "12px 18px",
   display: "flex",
   alignItems: "center",
-  gap: "14px",
+  gap: "12px",
   flexWrap: "wrap",
 });
 
@@ -67,14 +65,18 @@ export const error = style({
   wordBreak: "break-word",
 });
 
-export const collapsed = style({
-  background: "none",
-  border: `1px dashed ${vars.color.border}`,
-  borderRadius: vars.radius.md,
-  color: vars.color.muted,
+/** Real networks: the top-up size is fixed, so it reads as a value, not a box. */
+export const fixedAmount = style({
   fontFamily: vars.font.mono,
-  fontSize: "12px",
-  padding: "8px 12px",
-  textAlign: "left",
-  ":hover": { color: vars.color.text, borderColor: vars.color.muted },
+  fontSize: "13px",
+  fontWeight: 700,
+  color: vars.color.ok,
+  whiteSpace: "nowrap",
+});
+
+export const note = style({
+  flexBasis: "100%",
+  fontSize: "11px",
+  lineHeight: 1.5,
+  color: vars.color.muted,
 });

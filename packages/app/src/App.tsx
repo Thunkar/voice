@@ -15,8 +15,8 @@ import { Header } from "./components/Header.tsx";
 import { Onboarding } from "./components/Onboarding.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Feed } from "./components/Feed.tsx";
-import { Claims, type ClaimActions } from "./components/Claims.tsx";
-import { TopUp } from "./components/TopUp.tsx";
+import type { ClaimActions } from "./components/Claims.tsx";
+import { Fund } from "./components/Fund.tsx";
 import { Admin } from "./components/Admin.tsx";
 import { JobTray } from "./components/JobTray.tsx";
 import * as css from "./App.css.ts";
@@ -42,8 +42,11 @@ const CLAIM_PHASE_LABEL: Record<string, string> = {
   prove: "proving",
   proof: "proof",
   send: "submitting",
-  bridge: "bridge",
-  wait: "confirming",
+  // Top-up ceremony (the only flow emitting these): L1 bridge → L1→L2 message
+  // → the sponsored mint tx, whose real tx phases then take over.
+  bridge: "bridging on L1",
+  wait: "awaiting L1→L2",
+  mint: "minting",
 };
 
 /** Approximate stepper position (into JobTray's STEPS) for each pre-tx claim
@@ -57,9 +60,11 @@ const CLAIM_PHASE_STEP: Record<string, number> = {
   proof: 2,
   witness: 2,
   prove: 3,
-  bridge: 2,
   send: 4,
-  wait: 5,
+  // Top-up's pre-tx steps, kept ascending through the ceremony.
+  bridge: 1,
+  wait: 2,
+  mint: 3,
 };
 
 /**
@@ -363,20 +368,42 @@ export default function App() {
     [client, runClaim, claimTypeOf],
   );
 
+  /**
+   * "Pay with currency" gets the same tray entry and phase stepper as every other
+   * write. Tracked inline rather than enqueued for the same reason claims are: the
+   * L1 wallet signatures can't be replayed by the processor after a reload (see
+   * `jobQueue.track`).
+   */
   const topup = useCallback(
     async (amountWei: bigint, provider?: Eip1193Provider) => {
-      if (!client) return;
+      if (!client || !deployment) return;
       setTopupError(null);
+      const db = amountWei / BigInt(deployment.config.wei_per_db);
+      const job = jobQueue.track("topup", "Top up", `+${db} dB`);
       try {
-        await client.topup(amountWei, setTopupPhase, provider);
+        // Tag the mint tx with the job id so its real tx phases land on this
+        // tray entry instead of freezing on the last ceremony label.
+        await txProgress.runWithTxId(job.id, () =>
+          client.topup(
+            amountWei,
+            (p) => {
+              setTopupPhase(p);
+              job.setPhase(CLAIM_PHASE_LABEL[p] ?? p, CLAIM_PHASE_STEP[p]);
+            },
+            provider,
+          ),
+        );
+        job.done();
         await refresh();
       } catch (err) {
-        setTopupError(humanizeError(err));
+        const msg = humanizeError(err);
+        job.fail(msg);
+        setTopupError(msg);
       } finally {
         setTopupPhase(null);
       }
     },
-    [client, refresh],
+    [client, deployment, refresh],
   );
 
   const importAccount = useCallback((json: string) => {
@@ -650,12 +677,19 @@ export default function App() {
               >
                 hide ▸
               </button>
-              <Claims
+              <Fund
                 claims={profile.claims}
-                phase={verifyPhase}
-                activeType={verifyType}
-                error={verifyError}
+                network={deployment.network}
+                weiPerDb={BigInt(deployment.config.wei_per_db)}
+                postPrice={BigInt(deployment.config.post_price)}
+                broke={(balance ?? 0n) < BigInt(deployment.config.post_price)}
+                verifyPhase={verifyPhase}
+                verifyType={verifyType}
+                verifyError={verifyError}
                 address={client.address.toString()}
+                topupPhase={topupPhase}
+                topupError={topupError}
+                onTopup={(amountWei, provider) => void topup(amountWei, provider)}
                 actions={{
                   onOidc: (provider) =>
                     void runClaim(claimTypeOf("oidc", provider), "Verify 🏢", "workplace", (onPhase) =>
@@ -692,14 +726,6 @@ export default function App() {
                       (onPhase) => client.verifyZkPassport(query, setZkpUrl, onPhase),
                     ),
                 }}
-              />
-              <TopUp
-                network={deployment.network}
-                weiPerDb={BigInt(deployment.config.wei_per_db)}
-                broke={(balance ?? 0n) < BigInt(deployment.config.post_price)}
-                phase={topupPhase}
-                error={topupError}
-                onTopup={(amountWei, provider) => void topup(amountWei, provider)}
               />
             </aside>
           ) : (

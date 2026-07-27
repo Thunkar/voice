@@ -11,6 +11,13 @@ export const card = style({
   gap: "10px",
 });
 
+/** Frameless variant: the rows only, for nesting inside the Fund switch. */
+export const bare = style({
+  display: "flex",
+  flexDirection: "column",
+  gap: "10px",
+});
+
 export const headerRow = style({
   display: "flex",
   flexDirection: "column",

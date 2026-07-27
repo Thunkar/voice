@@ -31,6 +31,7 @@ import {
 } from "@aztec/aztec.js/contracts";
 import { getGasLimits } from "@aztec/wallet-sdk/base-wallet";
 import { createAztecNodeClient, waitForTx, type AztecNode } from "@aztec/aztec.js/node";
+import type { AztecAddress } from "@aztec/aztec.js/addresses";
 import type { SendOptions } from "@aztec/aztec.js/wallet";
 import { CallAuthorizationRequest } from "@aztec/aztec.js/authorization";
 import {
@@ -101,6 +102,28 @@ export class VoiceEmbeddedWallet extends EmbeddedWalletBase {
   override async stop(): Promise<void> {
     await super.stop();
     await this.#walletStore?.close().catch(() => {});
+  }
+
+  /**
+   * Is `address` already registered in this PXE's (persistent) store?
+   *
+   * One small read from the sqlite-opfs `contracts_instances` map — no node
+   * round-trip, no artifact work. Lets a warm start skip the whole registration
+   * path per contract: the artifact chunk fetch, `loadContractArtifact` over
+   * multi-MB JSON, the class-id hashing inside `registerContractClass`, and the
+   * store write.
+   *
+   * An instance in the store implies its class artifact is too:
+   * `BaseWallet.registerContract` writes the class *before* the instance, so
+   * there's no window where the instance is visible without it.
+   *
+   * Deliberately NOT `wallet.getContractMetadata(address)`, which looks cheap
+   * but isn't: it costs two node round-trips per address (`getContract` plus a
+   * nullifier-membership witness for the initialization status) — exactly what
+   * we're trying to avoid on startup.
+   */
+  async hasContract(address: AztecAddress): Promise<boolean> {
+    return (await this.pxe.getContractInstance(address)) !== undefined;
   }
 
   override async sendTx<W extends InteractionWaitOptions = undefined>(

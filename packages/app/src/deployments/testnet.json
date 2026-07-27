@@ -3,16 +3,16 @@
   "nodeUrl": "https://v5.testnet.rpc.aztec-labs.com",
   "chainId": "11155111",
   "rollupVersion": "1821665230",
-  "salt": "0x0000000000000000000000000000000000000000000000000000000000000001",
-  "contractAddress": "0x065eae0bc45eabc1db7a7e0523a9fbd9b134dc23847b52c7ac5020c38b5a2a48",
+  "salt": "0x0000000000000000000000000000000000000000000000000000000000000002",
+  "contractAddress": "0x1491fd6bf32b032b009753726a5a535f1ca7e551713942aad6c39fcdc712af47",
   "verifiers": {
-    "google": "0x1b95fbf63cb95c7e4a74711fc4a4298bb102c9a7719125cfccf177db6d2e0bad",
-    "microsoft": "0x096094c7851e8f4730f7c9fb801c626df58b3a656f8a3ab696af2f4688799d58",
-    "ethState": "0x1a424e25c55f6b1c64343839792f9d11ee9999df58be51d7348aa5051aaf47a5",
-    "ssh": "0x05a192c7c07a2bf3860c67acb0d6ee49c7459bda76c216a1e0b1969923b7d250",
-    "sshEd25519": "0x0ed397f763379af1c71af6ef1c7672cea08348f5765b112055bc7bf1002b38f5",
-    "sshRsa": "0x27b83fa6872592122d0361722a8b20ad5ce3f17205a032be0b24013f458c6ca8",
-    "zkpassport": "0x221d8451c3641dd8c08185e72a3cd33102f153e03de7a43b2d2e41a9b8cd269b"
+    "google": "0x0fe6f6a1954b07f39a37411b6633c6fa80ce27c035eff3c0322ebba988e996a4",
+    "microsoft": "0x0f81d1b5ef609edb324a6b422a7f91cb5b5d361cbe9984311e81ca981ec6d6e8",
+    "ethState": "0x1ab6f0aa2b2028ac315d912b64af17a7756d130fc0317e2b1f404d7e519d13e2",
+    "ssh": "0x1e74fc8a1298863829e43111e4ed6bca4d6d37a18ebbc7f1ede1d4153ba50a57",
+    "sshEd25519": "0x079c977935e6a87929c4ca3756454f363f0d270041e0d370decb3d98e09b866f",
+    "sshRsa": "0x2e1fa392dfe096ddd52ecdde2efdc647b2746ad10b7543fbd30d7d41b0d6cdda",
+    "zkpassport": "0x2ed4cb3f88678640d12e244fab6a7c7177b5bb84cf1e7d1bcd2c1ba698f1cebb"
   },
   "zkPassport": {
     "domain": "voice.anothercoffeefor.me",
@@ -20,7 +20,7 @@
     "scope": "voice",
     "devMode": true
   },
-  "ethAnchor": "0xed1d4a01c88ab40871f2e14334e7a0e73b2107cc",
+  "ethAnchor": "0xec21fb753bc0ed578da4f05776310d8df5f20974",
   "ensRegistry": "0x55e93751ce3f24c41c17c9a81c2e20fa623c9b48",
   "saleHook": "0x009093443BbEcC0b981De69fAC5947e91713C9Ed",
   "saleSlot": "3",

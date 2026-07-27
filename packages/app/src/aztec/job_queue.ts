@@ -25,7 +25,12 @@ import type { VoiceClient } from "./voice_client.ts";
 import { txProgress, type PhaseTiming, type TxPhase } from "./tx_progress.ts";
 import { humanizeError } from "./errors.ts";
 
-export type JobKind = "register" | "post" | "upvote" | "sweep" | "claim";
+/**
+ * `claim` and `topup` are the caller-driven kinds (see `track`): both run an
+ * external ceremony — OAuth / phone / L1 wallet signatures — that the processor
+ * can't replay, so they execute inline and only report progress here.
+ */
+export type JobKind = "register" | "post" | "upvote" | "sweep" | "claim" | "topup";
 
 export type JobStatus =
   | "queued" // waiting for the processor
@@ -286,10 +291,15 @@ class JobQueue {
     this.emit();
   }
 
-  /** Retry a failed job from its intent. */
+  /**
+   * Retry a failed job from its intent. Inline-tracked kinds (claim/topup) have
+   * no intent to re-run from — their ceremony lives in the component that started
+   * it — so they're not retryable here; the tray offers dismiss only, and this
+   * refuses rather than handing the processor a job whose `send` throws.
+   */
   retry(id: string): void {
     const job = this.jobs.find((j) => j.id === id);
-    if (!job || job.status !== "failed") return;
+    if (!job || job.status !== "failed" || job.ephemeral) return;
     job.status = "queued";
     job.error = undefined;
     job.txHash = undefined;
@@ -443,6 +453,7 @@ class JobQueue {
         // path in run(). Only gate on the message existing.
         return false;
       case "claim":
+      case "topup":
         // Ephemeral (inline-tracked) — never reaches the processor.
         return false;
     }
@@ -470,8 +481,9 @@ class JobQueue {
       case "sweep":
         return client.sendSweep((job.intent.sweepNonces ?? []).map(BigInt), job.id);
       case "claim":
+      case "topup":
         // Ephemeral (inline-tracked) — the caller drives it, never the processor.
-        throw new Error("claim jobs are inline-tracked, not sent by the queue");
+        throw new Error(`${job.kind} jobs are inline-tracked, not sent by the queue`);
     }
   }
 

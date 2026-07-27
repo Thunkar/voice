@@ -79,9 +79,13 @@ function JobRow({ job }: { job: Job }) {
         )}
         {job.status === "failed" && (
           <>
-            <button className={css.iconButton} onClick={() => jobQueue.retry(job.id)} data-testid="job-retry">
-              retry
-            </button>
+            {/* Inline-tracked kinds (claim/topup) can't be re-run from the queue —
+                their ceremony lives in the component that started it. */}
+            {!job.ephemeral && (
+              <button className={css.iconButton} onClick={() => jobQueue.retry(job.id)} data-testid="job-retry">
+                retry
+              </button>
+            )}
             <button className={css.iconButton} onClick={() => jobQueue.dismiss(job.id)}>
               dismiss
             </button>
