@@ -57,7 +57,11 @@ jobs:
           script: |
             const out = (k, v) => core.setOutput(k, v);
             out('deploy', 'false');
-            const skip = (msg) => core.info(`Not deploying: ${msg}`);
+            // `notice`, not `info`: a skipped deploy is the interesting outcome
+            // (production silently not moving is the thing we get bitten by), and
+            // an annotation shows the reason on the run summary instead of
+            // burying it in the step log.
+            const skip = (msg) => core.notice(`Not deploying: ${msg}`);
 
             if (context.eventName === 'workflow_dispatch') {
               const branch = context.ref.replace('refs/heads/', '');
