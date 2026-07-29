@@ -62,6 +62,13 @@ export function unclaimedClaims(claims: ClaimStatus[]): ClaimStatus[] {
   );
 }
 
+interface TokenInput {
+  addr: string;
+  slot: string;
+}
+
+const EMPTY_TOKEN_INPUT: TokenInput = { addr: "", slot: "0" };
+
 /** One wallet-picking flow shared by every ETH-wallet row. `pick` runs `use`
  * with the sole wallet, or defers to a picker dialog that calls `choose`. */
 function useEthWallet() {
@@ -122,8 +129,7 @@ export function Claims({
 }) {
   const [threshold, setThreshold] = useState("1");
   const [ensLabel, setEnsLabel] = useState("");
-  const [tokenAddr, setTokenAddr] = useState("");
-  const [tokenSlot, setTokenSlot] = useState("0");
+  const [tokenInputs, setTokenInputs] = useState<Record<string, TokenInput>>({});
   const [sshUser, setSshUser] = useState("");
   const [sshSig, setSshSig] = useState("");
   const [sshCopied, setSshCopied] = useState(false);
@@ -134,6 +140,14 @@ export function Claims({
   if (unclaimed.length === 0) return null;
 
   const busy = phase !== null;
+
+  const tokenInput = (type: string) => tokenInputs[type] ?? EMPTY_TOKEN_INPUT;
+
+  const patchTokenInput = (type: string, patch: Partial<TokenInput>) =>
+    setTokenInputs((prev) => ({
+      ...prev,
+      [type]: { ...(prev[type] ?? EMPTY_TOKEN_INPUT), ...patch },
+    }));
 
   /** Discover a wallet, then run `use` with it — surfacing errors inline. */
   const withWallet = (use: (p: Eip1193Provider) => void) => {
@@ -216,34 +230,37 @@ export function Claims({
           </span>
         );
       case "erc20":
-      case "erc721":
+      case "erc721": {
+        const { addr, slot } = tokenInput(c.info.type);
         return (
           <span className={css.inlineRow}>
             <input
               className={css.smallInput}
               aria-label="Token contract address"
               placeholder="0x… token"
-              value={tokenAddr}
-              onChange={(e) => setTokenAddr(e.target.value.trim())}
+              value={addr}
+              onChange={(e) => patchTokenInput(c.info.type, { addr: e.target.value.trim() })}
             />
             <input
               className={css.smallInput}
               aria-label="balanceOf mapping slot"
               title="storage slot of the balanceOf mapping (0 for the test token)"
-              value={tokenSlot}
+              value={slot}
               inputMode="numeric"
-              onChange={(e) => setTokenSlot(e.target.value.replace(/[^0-9]/g, ""))}
+              onChange={(e) =>
+                patchTokenInput(c.info.type, { slot: e.target.value.replace(/[^0-9]/g, "") })
+              }
             />
             <button
               className={css.button}
-              disabled={rowDisabled || !/^0x[0-9a-fA-F]{40}$/.test(tokenAddr) || tokenSlot === ""}
+              disabled={rowDisabled || !/^0x[0-9a-fA-F]{40}$/.test(addr) || slot === ""}
               data-testid={`claim-${c.info.kind}-button`}
               onClick={() =>
                 withWallet((p) =>
                   actions.onToken(
                     p,
-                    tokenAddr,
-                    BigInt(tokenSlot),
+                    addr,
+                    BigInt(slot),
                     c.info.kind === "erc20" ? BigInt(threshold || "1") : 1n,
                     c.info.kind as "erc20" | "erc721",
                   ),
@@ -254,6 +271,7 @@ export function Claims({
             </button>
           </span>
         );
+      }
       case "ssh-ed25519": // filtered out of `unclaimed`; here only for exhaustiveness
       case "ssh-rsa": // (same)
       case "ssh": {
