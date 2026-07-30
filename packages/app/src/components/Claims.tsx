@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import type { ClaimInfo, OidcProviderName, ZkPassportQuery } from "../aztec/deployment.ts";
+import type { ClaimInfo, ClaimKind, OidcProviderName, ZkPassportQuery } from "../aztec/deployment.ts";
 import type { ClaimStatus, VerifyPhase } from "../aztec/voice_client.ts";
 import { discoverEthWallets, type DiscoveredWallet, type Eip1193Provider } from "../aztec/eth_claim.ts";
 import * as css from "./Claims.css.ts";
@@ -48,17 +48,25 @@ export interface ClaimActions {
  * ed25519 = 16, rsa = 18): keep a single row (the ecdsa entry) whose paste form
  * auto-detects the type, drop it once earned via ANY of them, and never render
  * the ed25519/rsa entries as rows of their own.
+ *
+ * "Workplace" is the same shape over the two identity providers (Google = 3,
+ * Microsoft = 4): one row whose form picks the provider, dropped once a
+ * workplace is proven through either.
  */
 export function unclaimedClaims(claims: ClaimStatus[]): ClaimStatus[] {
   const isGithub = (k: string) => k === "ssh" || k === "ssh-ed25519" || k === "ssh-rsa";
   const hasGithub = claims.some((c) => isGithub(c.info.kind) && c.value !== 0n);
+  const oidc = claims.filter((c) => c.info.kind === "oidc");
+  const hasOrg = oidc.some((c) => c.value !== 0n);
+  const orgRow = oidc[0]?.info.type;
   return claims.filter(
     (c) =>
       c.value === 0n &&
       c.info.kind !== "supporter" &&
       c.info.kind !== "ssh-ed25519" &&
       c.info.kind !== "ssh-rsa" &&
-      !(c.info.kind === "ssh" && hasGithub),
+      !(c.info.kind === "ssh" && hasGithub) &&
+      !(c.info.kind === "oidc" && (hasOrg || c.info.type !== orgRow)),
   );
 }
 
@@ -68,6 +76,11 @@ interface TokenInput {
 }
 
 const EMPTY_TOKEN_INPUT: TokenInput = { addr: "", slot: "0" };
+
+const PROVIDER_LABEL: Record<OidcProviderName, string> = {
+  google: "Google",
+  microsoft: "Microsoft 365",
+};
 
 /** One wallet-picking flow shared by every ETH-wallet row. `pick` runs `use`
  * with the sole wallet, or defers to a picker dialog that calls `choose`. */
@@ -134,7 +147,14 @@ export function Claims({
   const [sshSig, setSshSig] = useState("");
   const [sshCopied, setSshCopied] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  // Which row has its form open. Lives here, not in a row component: the values
+  // above would be discarded if a row unmounted mid-ceremony.
+  const [openRow, setOpenRow] = useState<string | null>(null);
   const { wallets, setWallets, pick, choose } = useEthWallet();
+
+  const orgProviders = claims
+    .filter((c) => c.info.kind === "oidc" && c.value === 0n && c.info.provider)
+    .map((c) => c.info.provider!);
 
   const unclaimed = unclaimedClaims(claims);
   if (unclaimed.length === 0) return null;
@@ -157,102 +177,129 @@ export function Claims({
     );
   };
 
-  const rowButton = (c: ClaimStatus) => {
+  /** Rows whose action opens a form in place rather than firing immediately. */
+  const hasForm = (kind: ClaimKind) =>
+    kind === "oidc" ||
+    kind === "eth-balance" ||
+    kind === "ens" ||
+    kind === "erc20" ||
+    kind === "erc721" ||
+    kind === "ssh";
+
+  const actionTestId = (c: ClaimStatus) => {
+    switch (c.info.kind) {
+      case "oidc":
+        return "verify-work-button";
+      case "zkpassport":
+        return `verify-zkpassport-${c.info.query}-button`;
+      case "sale":
+        return "claim-sale-button";
+      default:
+        return `claim-${c.info.kind}-open`;
+    }
+  };
+
+  /** Fired by the action on rows that need no input. */
+  const runDirect = (c: ClaimStatus) => {
+    if (c.info.kind === "zkpassport") actions.onZkPassport(c.info.query!);
+    else if (c.info.kind === "sale") withWallet(actions.onSale);
+  };
+
+  const rowForm = (c: ClaimStatus) => {
     const rowDisabled = busy || disabled;
     switch (c.info.kind) {
       case "oidc":
         return (
-          <button
-            className={css.button}
-            disabled={rowDisabled}
-            onClick={() => actions.onOidc(c.info.provider!)}
-            data-testid={c.info.provider === "google" ? "verify-work-button" : `verify-${c.info.provider}-button`}
-          >
-            Sign in
-          </button>
-        );
-      case "zkpassport":
-        // Nationality / 18+ — proved on the phone via the ZKPassport app; the
-        // SDK returns a link (opened for QR scanning) and Voice verifies the
-        // resulting outer proof in-contract.
-        return (
-          <button
-            className={css.button}
-            disabled={rowDisabled}
-            onClick={() => actions.onZkPassport(c.info.query!)}
-            data-testid={`verify-zkpassport-${c.info.query}-button`}
-          >
-            Prove with passport
-          </button>
+          <div className={css.form} role="group" aria-label="Workplace provider">
+            {orgProviders.map((p) => (
+              <button
+                key={p}
+                className={css.provider}
+                disabled={rowDisabled}
+                onClick={() => actions.onOidc(p)}
+                data-testid={`org-provider-${p}`}
+              >
+                {PROVIDER_LABEL[p]}
+              </button>
+            ))}
+          </div>
         );
       case "eth-balance":
         return (
-          <span className={css.inlineRow}>
-            <input
-              className={css.smallInput}
-              aria-label="ETH threshold to prove (minimum 1)"
-              value={threshold}
-              inputMode="numeric"
-              onChange={(e) => setThreshold(e.target.value.replace(/[^0-9]/g, ""))}
-            />
-            <span className={css.unit}>ETH</span>
+          <div className={css.form}>
+            <span className={css.inlineRow}>
+              <input
+                className={css.smallInput}
+                aria-label="ETH threshold to prove (minimum 1)"
+                value={threshold}
+                inputMode="numeric"
+                onChange={(e) => setThreshold(e.target.value.replace(/[^0-9]/g, ""))}
+              />
+              <span className={css.unit}>ETH or more</span>
+            </span>
             <button
-              className={css.button}
+              className={css.submit}
               // The verifier floors the claim at 1 whole ETH (a ~0-balance
               // address is trivially created, so a sub-1-ETH badge is no sybil
               // signal), so anything below 1 can't be proven.
               disabled={rowDisabled || threshold === "" || BigInt(threshold || "0") < 1n}
               onClick={() => withWallet((p) => actions.onEthBalance(p, BigInt(threshold)))}
+              data-testid="claim-eth-balance-button"
             >
-              Prove
+              Prove with wallet
             </button>
-          </span>
+          </div>
         );
       case "ens":
         return (
-          <span className={css.inlineRow}>
-            <input
-              className={css.smallInput}
-              aria-label="ENS label (without .eth)"
-              placeholder="voicetest"
-              value={ensLabel}
-              onChange={(e) => setEnsLabel(e.target.value.trim().replace(/\.eth$/, ""))}
-            />
-            <span className={css.unit}>.eth</span>
+          <div className={css.form}>
+            <span className={css.inlineRow}>
+              <input
+                className={css.smallInput}
+                aria-label="ENS label (without .eth)"
+                placeholder="voicetest"
+                value={ensLabel}
+                onChange={(e) => setEnsLabel(e.target.value.trim().replace(/\.eth$/, ""))}
+              />
+              <span className={css.unit}>.eth</span>
+            </span>
             <button
-              className={css.button}
+              className={css.submit}
               disabled={rowDisabled || ensLabel === ""}
               data-testid="claim-ens-button"
               onClick={() => withWallet((p) => actions.onEns(p, ensLabel))}
             >
-              Prove
+              Prove with wallet
             </button>
-          </span>
+          </div>
         );
       case "erc20":
       case "erc721": {
         const { addr, slot } = tokenInput(c.info.type);
         return (
-          <span className={css.inlineRow}>
+          <div className={css.form}>
             <input
-              className={css.smallInput}
+              className={css.wideInput}
               aria-label="Token contract address"
-              placeholder="0x… token"
+              placeholder="0x… contract address"
               value={addr}
               onChange={(e) => patchTokenInput(c.info.type, { addr: e.target.value.trim() })}
             />
-            <input
-              className={css.smallInput}
-              aria-label="balanceOf mapping slot"
-              title="storage slot of the balanceOf mapping (0 for the test token)"
-              value={slot}
-              inputMode="numeric"
-              onChange={(e) =>
-                patchTokenInput(c.info.type, { slot: e.target.value.replace(/[^0-9]/g, "") })
-              }
-            />
+            <span className={css.inlineRow}>
+              <input
+                className={css.smallInput}
+                aria-label="balanceOf mapping slot"
+                title="storage slot of the balanceOf mapping (0 for the test token)"
+                value={slot}
+                inputMode="numeric"
+                onChange={(e) =>
+                  patchTokenInput(c.info.type, { slot: e.target.value.replace(/[^0-9]/g, "") })
+                }
+              />
+              <span className={css.unit}>balanceOf storage slot</span>
+            </span>
             <button
-              className={css.button}
+              className={css.submit}
               disabled={rowDisabled || !/^0x[0-9a-fA-F]{40}$/.test(addr) || slot === ""}
               data-testid={`claim-${c.info.kind}-button`}
               onClick={() =>
@@ -267,9 +314,9 @@ export function Claims({
                 )
               }
             >
-              Prove
+              Prove with wallet
             </button>
-          </span>
+          </div>
         );
       }
       case "ssh-ed25519": // filtered out of `unclaimed`; here only for exhaustiveness
@@ -297,10 +344,10 @@ export function Claims({
           );
         };
         return (
-          <span className={css.sshForm}>
+          <div className={css.form}>
             <div className={css.sshCmd}>
               <div className={css.sshCmdHead}>
-                <span>1. sign the binding message with your GitHub key:</span>
+                <span>1. run this to sign with your GitHub key</span>
                 <button
                   className={css.copyButton}
                   type="button"
@@ -313,43 +360,32 @@ export function Claims({
               <code className={css.sshCmdText}>{sshCmd}</code>
             </div>
             <input
-              className={css.smallInput}
+              className={css.wideInput}
               aria-label="GitHub username"
-              placeholder="github username"
+              placeholder="2. your github username"
               value={sshUser}
               onChange={(e) => setSshUser(e.target.value.trim())}
             />
             <textarea
               className={css.sshPaste}
               aria-label="ssh-keygen -Y sign signature"
-              placeholder="2. paste the -----BEGIN SSH SIGNATURE----- block here"
+              placeholder="3. paste the -----BEGIN SSH SIGNATURE----- block here"
               value={sshSig}
               onChange={(e) => setSshSig(e.target.value)}
             />
             <button
-              className={css.button}
+              className={css.submit}
               disabled={rowDisabled || !ready}
               data-testid="claim-ssh-button"
               onClick={() => actions.onSsh(sshSig, sshUser)}
             >
               Prove
             </button>
-          </span>
+          </div>
         );
       }
-      case "sale":
-        return (
-          <button
-            className={css.button}
-            disabled={rowDisabled}
-            data-testid="claim-sale-button"
-            onClick={() => withWallet(actions.onSale)}
-          >
-            Connect wallet
-          </button>
-        );
-      case "supporter":
-        return null; // earned by topping up, never listed here (filtered above)
+      default:
+        return null;
     }
   };
 
@@ -365,23 +401,41 @@ export function Claims({
         </div>
       )}
       <ul className={css.list}>
-        {unclaimed.map((c) => (
-          <li className={css.row} key={c.info.type}>
-            <div className={css.rowHead}>
-              <span className={css.claimName}>{claimIcon(c.info)} {c.info.name}</span>
-              <span className={css.reward}>+{c.info.reward} dB</span>
-            </div>
-            <div className={css.rowAction}>
-              {activeType === c.info.type && phase ? (
-                <span className={css.status} data-testid="verify-status">
-                  {PHASE_LABEL[phase]}
-                </span>
-              ) : (
-                rowButton(c)
-              )}
-            </div>
-          </li>
-        ))}
+        {unclaimed.map((c) => {
+          const open = openRow === c.info.type;
+          const running = activeType === c.info.type && phase !== null;
+          return (
+            <li className={css.row} key={c.info.type}>
+              <div className={css.rowHead}>
+                <span className={css.claimName}>{claimName(c.info)}</span>
+                <span className={css.reward}>+{c.info.reward} dB</span>
+              </div>
+              <div className={css.rowFoot}>
+                <span className={css.description}>{claimDescription(c.info)}</span>
+                {running ? (
+                  <span className={css.status} data-testid="verify-status">
+                    {PHASE_LABEL[phase!]}
+                  </span>
+                ) : (
+                  <button
+                    className={css.action}
+                    disabled={busy || disabled}
+                    aria-expanded={hasForm(c.info.kind) ? open : undefined}
+                    onClick={() =>
+                      hasForm(c.info.kind)
+                        ? setOpenRow(open ? null : c.info.type)
+                        : runDirect(c)
+                    }
+                    data-testid={actionTestId(c)}
+                  >
+                    {open ? "Prove \u2191" : "Prove \u2192"}
+                  </button>
+                )}
+              </div>
+              {(open || running) && rowForm(c)}
+            </li>
+          );
+        })}
       </ul>
       {wallets && (
         <div className={css.walletPicker} role="dialog" aria-label="Choose a wallet">
@@ -408,27 +462,38 @@ export function Claims({
   );
 }
 
-function claimIcon(info: ClaimInfo): string {
+/** The provider lives in the row's own picker, so the merged workplace row drops
+ * the "(Google)" the registry entry carries. */
+function claimName(info: ClaimInfo): string {
+  return info.kind === "oidc" ? "Workplace" : info.name;
+}
+
+/** One line per row: exactly what proving it discloses. What you need to go and
+ * get is left to the form — it is obvious once you start. */
+function claimDescription(info: ClaimInfo): string {
   switch (info.kind) {
     case "oidc":
-      return "🏢";
+      return "Prove where you work";
     case "eth-balance":
+      return "Prove you hold \u2265 1 ETH";
     case "ens":
-      return "⟠";
+      return "Prove you control an ENS name";
     case "erc20":
-      return "◈";
+      return "Prove you hold a certain token";
     case "erc721":
-      return "🖼";
+      return "Prove you own a part of an NFT collection";
+    case "sale":
+      return "Prove you participated";
     case "ssh":
     case "ssh-ed25519":
     case "ssh-rsa":
-      return "🔑";
-    case "sale":
-      return "🎟";
-    case "supporter":
-      return "🎗";
+      return "Prove your GitHub username";
     case "mock":
     case "zkpassport":
-      return info.type === "2" ? "🔞" : "📍";
+      return info.query === "age"
+        ? "Prove you're over 18"
+        : "Prove the country on your passport";
+    case "supporter":
+      return "Earned by topping up";
   }
 }

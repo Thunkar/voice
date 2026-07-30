@@ -17,6 +17,7 @@ import { Composer } from "./components/Composer.tsx";
 import { Feed } from "./components/Feed.tsx";
 import type { ClaimActions } from "./components/Claims.tsx";
 import { Fund } from "./components/Fund.tsx";
+import { Dialog } from "./components/Dialog.tsx";
 import { Admin } from "./components/Admin.tsx";
 import { JobTray } from "./components/JobTray.tsx";
 import * as css from "./App.css.ts";
@@ -147,7 +148,7 @@ export default function App() {
   // The ZKPassport request link — shown as a QR to scan with the phone app.
   const [zkpUrl, setZkpUrl] = useState<string | null>(null);
   const [authorFilter, setAuthorFilter] = useState<bigint | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [fundOpen, setFundOpen] = useState(false);
   // Operator dashboard, reachable at #admin.
   const [showAdmin, setShowAdmin] = useState(window.location.hash === "#admin");
   useEffect(() => {
@@ -337,7 +338,7 @@ export default function App() {
   const registerActions = useCallback(
     (name: string): ClaimActions => ({
       onOidc: (provider) =>
-        void runClaim(claimTypeOf("oidc", provider), "Register", `@${name}`, (onPhase) =>
+        void runClaim(claimTypeOf("oidc"), "Register", `@${name}`, (onPhase) =>
           client!.registerWithOidc(name, provider, onPhase),
         ),
       onEthBalance: (provider, threshold) =>
@@ -580,6 +581,7 @@ export default function App() {
         pendingEarnings={pendingEarnings}
         onCollect={doCollectAll}
         onExport={() => VoiceClient.exportAccount()}
+        onGetDb={() => setFundOpen(true)}
       />
 
       {(!conn || conn.phase === "connect" || conn.phase === "account" || conn.phase === "register") && (
@@ -640,8 +642,8 @@ export default function App() {
       )}
 
       {client && profile !== null && (
-        <div className={css.workspace}>
-          <main className={css.main}>
+        <>
+          <main className={css.feedColumn}>
             <Composer
               price={deployment.config.post_price}
               balance={balance ?? 0n}
@@ -668,76 +670,59 @@ export default function App() {
             />
           </main>
 
-          {sidebarOpen ? (
-            <aside className={css.sidebar}>
-              <button
-                className={css.sidebarToggle}
-                onClick={() => setSidebarOpen(false)}
-                data-testid="sidebar-hide"
-              >
-                hide ▸
-              </button>
-              <Fund
-                claims={profile.claims}
-                network={deployment.network}
-                weiPerDb={BigInt(deployment.config.wei_per_db)}
-                postPrice={BigInt(deployment.config.post_price)}
-                broke={(balance ?? 0n) < BigInt(deployment.config.post_price)}
-                verifyPhase={verifyPhase}
-                verifyType={verifyType}
-                verifyError={verifyError}
-                address={client.address.toString()}
-                topupPhase={topupPhase}
-                topupError={topupError}
-                onTopup={(amountWei, provider) => void topup(amountWei, provider)}
-                actions={{
-                  onOidc: (provider) =>
-                    void runClaim(claimTypeOf("oidc", provider), "Verify 🏢", "workplace", (onPhase) =>
-                      client.verifyOidc(provider, onPhase),
-                    ),
-                  onEthBalance: (provider, threshold) =>
-                    void runClaim(claimTypeOf("eth-balance"), "Verify", "ETH balance", (onPhase) =>
-                      client.claimEthBalance(provider, threshold, onPhase),
-                    ),
-                  onEns: (provider, label) =>
-                    void runClaim(claimTypeOf("ens"), "Verify", `${label}.eth`, (onPhase) =>
-                      client.claimEns(provider, label, onPhase),
-                    ),
-                  onToken: (provider, token, slot, threshold, kind) =>
-                    void runClaim(
-                      claimTypeOf(kind),
-                      "Verify",
-                      kind === "erc20" ? "ERC-20 balance" : "NFT holder",
-                      (onPhase) => client.claimToken(provider, token, slot, threshold, kind, onPhase),
-                    ),
-                  onSsh: (armoredSig, username) =>
-                    void runClaim(claimTypeOf("ssh"), "Verify 🔑", `github.com/${username}`, (onPhase) =>
-                      client.claimSsh(armoredSig, username, onPhase),
-                    ),
-                  onSale: (provider) =>
-                    void runClaim(claimTypeOf("sale"), "Verify 🎟", "token sale", (onPhase) =>
-                      client.claimSaleParticipant(provider, onPhase),
-                    ),
-                  onZkPassport: (query) =>
-                    void runClaim(
-                      claimTypeOf("zkpassport", undefined, query),
-                      query === "age" ? "Verify 🔞" : "Verify 📍",
-                      query === "age" ? "18 or older" : "nationality",
-                      (onPhase) => client.verifyZkPassport(query, setZkpUrl, onPhase),
-                    ),
-                }}
-              />
-            </aside>
-          ) : (
-            <button
-              className={css.sidebarShow}
-              onClick={() => setSidebarOpen(true)}
-              data-testid="sidebar-show"
-            >
-              ◂ Verify &amp; earn
-            </button>
-          )}
-        </div>
+          <Dialog open={fundOpen} onClose={() => setFundOpen(false)} label="Get dB">
+            <Fund
+              claims={profile.claims}
+              network={deployment.network}
+              weiPerDb={BigInt(deployment.config.wei_per_db)}
+              postPrice={BigInt(deployment.config.post_price)}
+              broke={(balance ?? 0n) < BigInt(deployment.config.post_price)}
+              verifyPhase={verifyPhase}
+              verifyType={verifyType}
+              verifyError={verifyError}
+              address={client.address.toString()}
+              topupPhase={topupPhase}
+              topupError={topupError}
+              onTopup={(amountWei, provider) => void topup(amountWei, provider)}
+              actions={{
+                onOidc: (provider) =>
+                  void runClaim(claimTypeOf("oidc"), "Verify 🏢", "workplace", (onPhase) =>
+                    client.verifyOidc(provider, onPhase),
+                  ),
+                onEthBalance: (provider, threshold) =>
+                  void runClaim(claimTypeOf("eth-balance"), "Verify", "ETH balance", (onPhase) =>
+                    client.claimEthBalance(provider, threshold, onPhase),
+                  ),
+                onEns: (provider, label) =>
+                  void runClaim(claimTypeOf("ens"), "Verify", `${label}.eth`, (onPhase) =>
+                    client.claimEns(provider, label, onPhase),
+                  ),
+                onToken: (provider, token, slot, threshold, kind) =>
+                  void runClaim(
+                    claimTypeOf(kind),
+                    "Verify",
+                    kind === "erc20" ? "ERC-20 balance" : "NFT holder",
+                    (onPhase) => client.claimToken(provider, token, slot, threshold, kind, onPhase),
+                  ),
+                onSsh: (armoredSig, username) =>
+                  void runClaim(claimTypeOf("ssh"), "Verify 🔑", `github.com/${username}`, (onPhase) =>
+                    client.claimSsh(armoredSig, username, onPhase),
+                  ),
+                onSale: (provider) =>
+                  void runClaim(claimTypeOf("sale"), "Verify 🎟", "token sale", (onPhase) =>
+                    client.claimSaleParticipant(provider, onPhase),
+                  ),
+                onZkPassport: (query) =>
+                  void runClaim(
+                    claimTypeOf("zkpassport", undefined, query),
+                    query === "age" ? "Verify 🔞" : "Verify 📍",
+                    query === "age" ? "18 or older" : "nationality",
+                    (onPhase) => client.verifyZkPassport(query, setZkpUrl, onPhase),
+                  ),
+              }}
+            />
+          </Dialog>
+        </>
       )}
 
       <footer className={css.footer}>

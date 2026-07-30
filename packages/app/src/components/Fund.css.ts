@@ -31,7 +31,7 @@ export const subtitle = style({
 /** The two lanes, side by side and equally weighted — the whole point. */
 export const tabs = style({
   display: "grid",
-  gridTemplateColumns: "1fr 1fr",
+  gridTemplateColumns: "repeat(3, 1fr)",
   gap: "8px",
 });
 
@@ -79,10 +79,24 @@ export const tabHint = style({
 export const lane = style({
   display: "flex",
   flexDirection: "column",
+  gap: "11px",
+});
+
+/** Lane intro, set off from the rows so it reads as guidance, not a stray line. */
+export const callout = style({
+  margin: 0,
+  padding: "9px 11px",
+  background: vars.color.bg,
+  border: `1px solid ${vars.color.border}`,
+  borderRadius: vars.radius.md,
+  fontSize: "12px",
+  lineHeight: 1.55,
+  color: vars.color.muted,
 });
 
 export const empty = style({
   fontSize: "12px",
   lineHeight: 1.6,
   color: vars.color.muted,
+  paddingTop: "2px",
 });

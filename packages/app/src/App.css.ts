@@ -31,73 +31,16 @@ export const narrow = style({
   gap: "16px",
 });
 
-/** The registered workspace: prominent feed column + docked verify/top-up
- * sidebar on the right (stacks below on narrow screens). */
-export const workspace = style({
-  display: "flex",
-  gap: "20px",
-  alignItems: "flex-start",
-  "@media": {
-    "(max-width: 900px)": { flexDirection: "column" },
-  },
-});
-
-export const main = style({
-  flex: 1,
+/** The registered workspace: one centred reading column. Funding lives in the
+ * header's "Get dB" dialog, so nothing competes with the feed for width. */
+export const feedColumn = style({
+  width: "100%",
+  maxWidth: "680px",
+  margin: "0 auto",
   minWidth: 0,
   display: "flex",
   flexDirection: "column",
   gap: "16px",
-});
-
-export const sidebar = style({
-  position: "sticky",
-  top: "16px",
-  width: "360px",
-  flexShrink: 0,
-  display: "flex",
-  flexDirection: "column",
-  gap: "12px",
-  "@media": {
-    "(max-width: 900px)": { width: "100%", position: "static" },
-  },
-});
-
-/** Floating "hide" control — absolutely placed at the panel's top-right so the
- * Verify card top-aligns with the composer (no toggle row pushing it down). */
-export const sidebarToggle = style({
-  position: "absolute",
-  top: "12px",
-  right: "14px",
-  zIndex: 1,
-  background: "transparent",
-  border: "none",
-  color: vars.color.muted,
-  fontSize: "12px",
-  fontFamily: vars.font.mono,
-  padding: "2px 4px",
-  cursor: "pointer",
-  ":hover": { color: vars.color.text },
-});
-
-/** Slim tab shown when the sidebar is collapsed. */
-export const sidebarShow = style({
-  flexShrink: 0,
-  alignSelf: "flex-start",
-  writingMode: "vertical-rl",
-  background: vars.color.surface,
-  border: `1px solid ${vars.color.border}`,
-  borderRadius: vars.radius.sm,
-  color: vars.color.muted,
-  fontSize: "12px",
-  fontFamily: vars.font.mono,
-  padding: "12px 6px",
-  cursor: "pointer",
-  position: "sticky",
-  top: "16px",
-  "@media": {
-    "(max-width: 900px)": { writingMode: "horizontal-tb", alignSelf: "stretch", position: "static", textAlign: "center" },
-  },
 });
 
 export const connecting = style({
