@@ -24,6 +24,7 @@ test("top up: bridged Fee Juice mints dB through the UI", async ({ browser }) =>
 
   // The Fund switch opens on the "prove it" lane; take the paying lane and mint
   // 50 dB (local keeps the free-form amount box — real networks are fixed-size).
+  await page.getByTestId("get-db-open").click();
   await page.getByTestId("topup-open").click();
   await page.getByTestId("topup-amount").fill("50");
   await page.getByTestId("topup-button").click();

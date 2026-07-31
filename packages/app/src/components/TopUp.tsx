@@ -24,7 +24,6 @@ export function TopUp({
   network,
   weiPerDb,
   postPrice,
-  broke,
   phase,
   error,
   onTopup,
@@ -33,8 +32,6 @@ export function TopUp({
   weiPerDb: bigint;
   /** Config `post_price` — the fixed top-up is priced in posts. */
   postPrice: bigint;
-  /** Balance can't cover a post — say so, since this is the no-proof way out. */
-  broke: boolean;
   phase: VerifyPhase | null;
   error: string | null;
   onTopup: (amountWei: bigint, provider?: Eip1193Provider) => void;
@@ -61,19 +58,6 @@ export function TopUp({
 
   return (
     <section className={css.card} aria-label="Top up your balance">
-      <span className={css.blurb}>
-        {broke ? (
-          <>
-            <strong>You're out of dB.</strong> Nothing left to prove? Fund the
-            fee reserve directly — bridged Fee Juice mints your dB.
-          </>
-        ) : (
-          <>
-            Nothing to prove, or nothing you want to disclose? Fund the fee
-            reserve with bridged Fee Juice and it mints dB for you.
-          </>
-        )}
-      </span>
       <span className={css.inlineRow}>
         {chooseAmount ? (
           <>

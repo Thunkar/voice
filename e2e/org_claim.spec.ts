@@ -25,8 +25,10 @@ async function onboard(page: Page, handle: string) {
 
 /** Clicks verify, completes the stub sign-in popup with `email`. */
 async function signInWithStub(page: Page, email: string) {
-  const popupPromise = page.waitForEvent("popup");
+  await page.getByTestId("get-db-open").click();
   await page.getByTestId("verify-work-button").click();
+  const popupPromise = page.waitForEvent("popup");
+  await page.getByTestId("org-provider-google").click();
   const popup = await popupPromise;
   const emailInput = popup.getByTestId("stub-email");
   await expect(emailInput).toBeVisible({ timeout: 30_000 });
@@ -51,8 +53,13 @@ test("verify workplace via Google sign-in: proof in browser, badge on chain", as
   });
   // 100 signup grant + 150 org reward.
   await expect(page.getByTestId("balance")).toHaveText("250 dB", { timeout: 60_000 });
-  // The verify affordance is gone once the badge exists.
+  // The claim lands in "Already proven", which the panel switches to itself.
+  await expect(page.getByTestId("proven-claim").first()).toContainText("aztec-labs.com");
+  // The offer is gone from "Prove it" — checked on that lane, so neither a closed
+  // panel nor a switched one can satisfy this on its own.
+  await page.getByTestId("fund-earn").click();
   await expect(page.getByTestId("verify-work-button")).not.toBeVisible();
+  await page.getByTestId("dialog-close").click();
 
   // ── same Google identity, different account: nullifier says no ────
   const ctx2 = await browser.newContext();
@@ -61,6 +68,7 @@ test("verify workplace via Google sign-in: proof in browser, badge on chain", as
   await signInWithStub(page2, EMAIL);
   await expect(page2.getByTestId("verify-error")).toBeVisible({ timeout: 600_000 });
   await expect(page2.getByTestId("org-badge")).not.toBeVisible();
+  await page2.getByTestId("dialog-close").click();
 
   // Their post shows the badge to everyone else.
   await page.getByTestId("composer-input").fill(`badged post ${RUN}`);

@@ -14,6 +14,7 @@ export function Header({
   pendingEarnings = 0n,
   onCollect,
   onExport,
+  onGetDb,
 }: {
   network: string;
   /** All deployed networks — renders a switcher when more than one exists. */
@@ -31,6 +32,8 @@ export function Header({
   address?: string | null;
   /** Returns the exported account JSON (null when nothing is stored). */
   onExport?: () => string | null;
+  /** Opens the Get dB dialog (claims + top-up). */
+  onGetDb?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [addrCopied, setAddrCopied] = useState(false);
@@ -131,6 +134,16 @@ export function Header({
           data-testid="collect-button"
         >
           collect {pendingEarnings.toString()} dB
+        </button>
+      )}
+      {handle && onGetDb && (
+        <button
+          className={css.getDb}
+          onClick={onGetDb}
+          title="Earn dB by proving something about yourself, or buy it with Fee Juice"
+          data-testid="get-db-open"
+        >
+          Get dB
         </button>
       )}
       {balance !== null && (

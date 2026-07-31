@@ -11,7 +11,9 @@ export const tray = style({
   border: `1px solid ${vars.color.border}`,
   borderRadius: vars.radius.lg,
   boxShadow: "0 8px 30px rgba(0,0,0,0.45)",
-  zIndex: 50,
+  // Above the Get dB dialog (900): the tray is the only per-phase progress
+  // surface, so a dialog covering it strands the user mid-claim.
+  zIndex: 950,
   overflow: "hidden",
   "@media": {
     "(max-width: 480px)": { right: "8px", bottom: "8px", left: "8px", width: "auto" },

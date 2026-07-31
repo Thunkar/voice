@@ -10,13 +10,6 @@ export const card = style({
   flexWrap: "wrap",
 });
 
-export const blurb = style({
-  flex: "1 1 260px",
-  fontSize: "13px",
-  lineHeight: 1.5,
-  color: vars.color.muted,
-});
-
 export const inlineRow = style({
   display: "inline-flex",
   alignItems: "center",

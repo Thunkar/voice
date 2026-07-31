@@ -101,6 +101,20 @@ export const badge = style({
 
 /** "collect N dB" — appears when you have uncollected earnings. Accent-outlined
  * to read as an action, distinct from the filled balance pill. */
+export const getDb = style({
+  fontFamily: vars.font.mono,
+  fontSize: "13px",
+  fontWeight: 700,
+  color: vars.color.accentText,
+  background: vars.color.accent,
+  border: `1px solid ${vars.color.accent}`,
+  borderRadius: "999px",
+  padding: "5px 12px",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+  ":hover": { filter: "brightness(1.08)" },
+});
+
 export const collect = style({
   fontFamily: vars.font.mono,
   fontSize: "13px",

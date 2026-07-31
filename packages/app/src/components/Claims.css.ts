@@ -22,7 +22,7 @@ export const headerRow = style({
   display: "flex",
   flexDirection: "column",
   gap: "2px",
-  padding: "4px 44px 6px 0", // right room for the floating "hide" control
+  padding: "4px 0 6px",
 });
 
 export const title = style({
@@ -49,13 +49,13 @@ export const list = style({
   gap: "8px",
 });
 
-/** Two-line claim entry (fits the narrow sidebar): name + reward on top, the
- * action below — so nothing wraps mid-text. */
+/** Every claim reads the same: name + reward on top, description + action
+ * below, and any inputs revealed underneath once the action is clicked. */
 export const row = style({
   display: "flex",
   flexDirection: "column",
-  gap: "5px",
-  paddingBottom: "9px",
+  gap: "3px",
+  paddingBottom: "11px",
   borderBottom: `1px solid ${vars.color.border}`,
   selectors: {
     "&:last-child": { borderBottom: "none", paddingBottom: 0 },
@@ -71,6 +71,7 @@ export const rowHead = style({
 
 export const claimName = style({
   fontSize: "13px",
+  fontWeight: 600,
   minWidth: 0,
 });
 
@@ -82,12 +83,64 @@ export const reward = style({
   flexShrink: 0,
 });
 
-export const rowAction = style({
+export const rowFoot = style({
   display: "flex",
-  alignItems: "center",
-  justifyContent: "flex-end",
-  gap: "6px",
-  minHeight: "28px",
+  alignItems: "baseline",
+  justifyContent: "space-between",
+  gap: "10px",
+  minHeight: "20px",
+});
+
+export const description = style({
+  fontSize: "11.5px",
+  lineHeight: 1.45,
+  color: vars.color.muted,
+  minWidth: 0,
+});
+
+export const action = style({
+  background: "transparent",
+  border: "none",
+  padding: 0,
+  color: vars.color.accent,
+  fontSize: "12px",
+  fontWeight: 700,
+  whiteSpace: "nowrap",
+  flexShrink: 0,
+  cursor: "pointer",
+  ":hover": { textDecoration: "underline" },
+});
+
+/** Inputs revealed under a row once its action is clicked. */
+export const form = style({
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  gap: "7px",
+  paddingTop: "8px",
+});
+
+export const submit = style({
+  background: vars.color.accent,
+  border: `1px solid ${vars.color.accent}`,
+  color: vars.color.accentText,
+  borderRadius: vars.radius.md,
+  fontSize: "12px",
+  fontWeight: 700,
+  padding: "6px 12px",
+  whiteSpace: "nowrap",
+  cursor: "pointer",
+});
+
+export const wideInput = style({
+  background: vars.color.bg,
+  border: `1px solid ${vars.color.border}`,
+  color: vars.color.text,
+  borderRadius: vars.radius.sm,
+  fontSize: "12px",
+  padding: "6px 8px",
+  width: "100%",
+  ":focus": { borderColor: vars.color.accent, outline: "none" },
 });
 
 export const button = style({
@@ -161,6 +214,18 @@ export const sshCmdHead = style({
   gap: "8px",
   fontSize: "11px",
   color: vars.color.muted,
+});
+
+export const provider = style({
+  background: "transparent",
+  border: `1px solid ${vars.color.border}`,
+  color: vars.color.muted,
+  borderRadius: vars.radius.sm,
+  fontSize: "12px",
+  padding: "4px 8px",
+  cursor: "pointer",
+  whiteSpace: "nowrap",
+  ":hover": { color: vars.color.text, borderColor: vars.color.muted },
 });
 
 export const copyButton = style({
